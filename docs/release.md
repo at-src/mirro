@@ -16,7 +16,9 @@ npm --prefix web run build
 python -u tests/run_release.py
 ```
 
-Use individual mode names after the command to run a subset. The supervisor requires free loopback ports 18170 through 18176. Its child processes receive generated test credentials. Only the synthetic provider endpoint runs in these tests. The lab does not use the developer stack or require a root .env file. It starts new stores, captures process logs in a temporary directory, and stops its own processes on exit. Paths are printed for local debugging. Treat raw logs and databases as private. A first install can be slow on Windows.
+Use individual mode names after the command to run a subset. The supervisor requires free loopback ports 18170 through 18177. Its child processes receive generated test credentials. Only the synthetic provider endpoint runs in these tests. The lab does not use the developer stack or require a root .env file. It starts new stores, captures process logs in a temporary directory, and stops its own processes on exit. Paths are printed for local debugging. Treat raw logs and databases as private. A first install can be slow on Windows.
+
+For a separate build directory, set LAB_WEB_DIST to the directory containing the built index.html and LAB_RT_MAIN to the compiled Node entry point. The latter must be able to resolve the realtime package dependencies. The default paths are web/dist and realtime/dist/main.js. The dedicated web readiness listener serves the actual HTML shell on container loopback port 8090. It has no published port.
 
 | Mode | What it exercises |
 | --- | --- |
@@ -24,6 +26,7 @@ Use individual mode names after the command to run a subset. The supervisor requ
 | faults | Public API and WebSockets, ten writers, five disconnected branches, Redis interruption, individual and dual replica failure, PostgreSQL restart and restore |
 | ui | Six Chrome processes, accounts and roles, sync, history, offline reload, AI progress, cross-user undo, critique and transcription with a local fixture |
 | load | Six REST writers, 2,000 objects, restart of both replicas and PostgreSQL, fresh contexts and warm reloads, panning, process memory and statement timings |
+| gates | Restart FastAPI without ENABLE_EVAL, check all four evaluation routes are disabled and verify owner access to ordinary board metadata and state |
 
 The fault runner saves each acknowledged object by ID. After each outage it compares the full sorted objects on all peers and the reader API against its expected set. It uses normal public HTTP requests and Yjs client messages. The parent alone can interrupt the dedicated services. PostgreSQL restarts cleanly and Node replicas are killed abruptly. This checks durable committed data and stale-client isolation. It does not simulate disk failure. The ten-editor latency samples measure one local socket mutation through observation by the next socket. This is a mix of same-replica and cross-replica delivery.
 

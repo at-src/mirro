@@ -17,7 +17,8 @@ Redis checks the per-user and service-wide counters atomically for both text job
 | Paid request may have reached the provider, but no usable receipt was committed | Keep the full reservation. Block another paid request for that job. A human can decide whether to submit a new job. |
 | Provider explicitly throttles the request | Permit one automatic retry after HTTP 429. The first reservation remains charged to the local cap when usage is unknown. |
 | Worker exits after recording a usable model result | Usage and a bounded response cache commit together. Reuse the output only for matching inputs and generation. No second payment request is needed. |
-| Realtime commits but its response is lost | Query the operation log by job UUID. If absent, validate the inputs again and replay the saved mutation. Node deduplicates under its board lock. |
+| Realtime commits but its response is lost | Query the operation log by job UUID. If absent and an attempt remains, validate the inputs again and replay the saved mutation. Node deduplicates under its board lock. |
+| Last attempt loses its reply or the worker dies after the edit commits | Reconcile the saved operation ID against the current generation. Record completion if present. Leave delivery pending if the lookup is unavailable. No third inference or edit is submitted. |
 | A critique is interrupted | Its comment inserts and completion flag share one SQL transaction. Membership is checked inside the transaction. |
 | Worker exits after marking completion but before acknowledgement | Redelivery observes a terminal row. ACK and deletion run together in Redis. |
 

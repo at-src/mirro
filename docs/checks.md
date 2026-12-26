@@ -1,5 +1,7 @@
 # Verification record
 
+The [pre-release audit](audit.md) contains the updated regression coverage and release status. Earlier benchmark and provider measurements below retain their original test conditions.
+
 Local checks performed on 26 December 2026. See [the benchmark](benchmark.md) for hardware and measurement boundaries and [the release guide](release.md) for reproduction. The web tests used headless Chrome, the actual FastAPI and Node processes on Windows, and dedicated PostgreSQL 14 and Redis 6 instances in WSL. Test accounts contained synthetic data.
 
 | Area | Evidence | Local result |
@@ -14,7 +16,7 @@ Local checks performed on 26 December 2026. See [the benchmark](benchmark.md) fo
 | Performance | web/tests/benchmark.mjs | See the cold and warm results and contention caveat in the benchmark report |
 | AI and voice | api/test_pipeline.py and web/tests/providers.mjs | Synthetic provider run through Caddy including a dropped response, one job after retry and shared undo. Earlier [paid browser checks](providers.md) cover all four text features and voice transcription |
 | Recovery | api/test_worker.py, api/test_recovery.py, api/test_spend.py | Real worker process kill, aged pending delivery, lost dispatch, timeout, simultaneous replay, duplicate charge protection, quota and stale job tests passed. See [recovery assumptions](worker.md) |
-| Engineering | Clean installs, TypeScript builds, API and realtime suites | 34 Python tests and 16 realtime tests passed. One upstream Starlette TestClient deprecation warning. Compose configuration and Caddy validated with their own CLIs |
+| Engineering | Clean installs, TypeScript builds, API and realtime suites | 41 Python tests and 20 realtime tests passed. One upstream Starlette TestClient deprecation warning. Compose configuration and Caddy validated with their own CLIs |
 
 Local browser polling delivers threads and inbox entries within seconds. Alert counts are independent of the ephemeral cursor channel. The previous generation download exports local JSON for inspection. It is not an automatic import or merge.
 

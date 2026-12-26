@@ -71,6 +71,7 @@ flowchart TD
 - [Benchmark](docs/benchmark.md) describes the 2,000-object measurements and limitations.
 - [Worker recovery](docs/worker.md) covers delivery, replay, charge limits and crash handling.
 - [Release checks](docs/release.md) covers the isolated fault lab and deployment gates.
+- [Pre-release audit](docs/audit.md) maps the rubric to source files, regressions and remaining live checks.
 
 ## Assessment API
 
@@ -101,6 +102,7 @@ node tests/benchmark.mjs
 - Set BASE_URL to a disposable origin, then run `node tests/blackbox.mjs` from web/ for the public HTTP and WebSocket checks. Ten distinct account credentials exercise the REST and CRDT paths.
 - live.mjs uses six Chrome contexts with distinct users. Set SIX_BROWSERS=1 for six browser processes or REPLICAS=2 against the development server to alternate between ports 4000 and 4001. It tests API edits, role restrictions, offline merge and restore.
 - product.mjs defaults to the production preview on port 4173. It registers users, shares a board, checks a mention and reply, and reloads offline.
+- ui-audit.mjs exercises role changes with an unsynced draft, board title reversion, recorder failure and narrow viewports. Set BASE_URL for this test. The default targets the lab gateway.
 - The two browser flows default to installed Chrome. Set BASE_URL to the intended test origin. The isolated canvas and benchmark scripts use Playwright Chromium or CHROME_PATH.
 - [Local verification record](docs/checks.md) distinguishes local tests, simulated providers and outstanding public checks.
 

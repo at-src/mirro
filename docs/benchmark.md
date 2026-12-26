@@ -1,5 +1,7 @@
 # Canvas load and navigation
 
+See the [latest pre-release audit](audit.md) for the subsequent cold-load misses, startup changes and measurements on the revised bundle. The results below document earlier revisions.
+
 The benchmark opens a real board using a fresh browser context per trial. The [release lab](release.md) also measures the first board access after restarting the store and replicas. All results use local loopback networking.
 
 ## Release stack measurements
@@ -41,7 +43,7 @@ The final regression run recorded 112 acknowledged creates/s and **11.10 / 36.79
 1. Start the API, realtime server, Redis and PostgreSQL. Enable the evaluation routes with `ENABLE_EVAL=true` in the API environment.
 2. In `web/`, install dependencies with `npm ci`, then build and serve with `npm run build` and `npm run preview -- --host 127.0.0.1`. The preview proxies API and WebSocket traffic to the local services.
 3. Install a Playwright browser with `npx playwright install chromium` or set `CHROME_PATH` to an existing Chrome binary.
-4. In another shell in `web/`, run `node tests/benchmark.mjs`. The default is three trials. Set `TRIALS=5` to repeat the five-trial run below. To test an authorized deployment, set `BASE_URL` to its origin.
+4. In another shell in `web/`, run `node tests/benchmark.mjs`. The default is three trials. Set `TRIALS=5` to repeat the five-trial run below. To test an authorized deployment, set `BASE_URL` to its origin. Set `WARM=1` for reloads. The script reports PASS or MISS for the two-second after-paint target. Set `STRICT_LOAD=1` on this standalone script to return a failing exit code on a miss.
 
 The default run creates an evaluation board, four users and 2,000 objects via the actual API. It leaves the board available for inspection. To reuse an equivalent board, provide `BOARD_ID` and `OWNER_TOKEN` in the environment. Use disposable test data and keep tokens out of source control.
 
