@@ -1,6 +1,7 @@
 // Usage from web/: node tests/benchmark.mjs. Creates a real evaluation board.
 import { chromium } from '@playwright/test'
 import os from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {readFile,writeFile} from 'node:fs/promises'
 
@@ -14,7 +15,10 @@ const errors = []
 
 async function api(path, options={}) {
   const res = await fetch(seed+'/api'+path, options)
-  if (!res.ok) throw new Error(path+' returned HTTP '+res.status)
+  if (!res.ok) {
+    await res.body?.cancel()
+    throw Object.assign(new Error(path+' returned HTTP '+res.status), {status:res.status})
+  }
   return res.json()
 }
 function object(i) {
@@ -35,16 +39,37 @@ async function prepare() {
   const path='/boards/'+session.board_id+'/objects'
   const headers={'Content-Type':'application/json',Authorization:'Bearer '+session.owner_token}
   console.log('Creating '+count+' objects with '+concurrency+' concurrent writers on '+seed)
-  let completed=0
+  const expected=Array.from({length:count},(_,i)=>({id:randomUUID(),...object(i)}))
+  let completed=0, resets=0, conflicts=0
   const start=performance.now()
   await Promise.all(Array.from({length:concurrency},async (_,worker)=>{
     for(let i=worker;i<count;i+=concurrency) {
-      await api(path,{headers,method:'POST',body:JSON.stringify(object(i))})
+      // A lost response may follow a commit. Retry once with the same ID.
+      // Only a retry can conflict, and the final read must match every field.
+      const options={headers,method:'POST',body:JSON.stringify(expected[i])}
+      try {
+        await api(path,options)
+      } catch(error) {
+        if(error.cause?.code!=='ECONNRESET' || process.env.STRICT_TRANSPORT==='1') throw error
+        resets++
+        try {
+          await api(path,options)
+        } catch(retry) {
+          if(retry.status!==409) throw retry
+          conflicts++
+        }
+      }
       if(++completed%200===0) console.log(completed,Math.round(performance.now()-start)+' ms')
     }
   }))
   const {objects}=await api(path,{headers})
-  if(new Set(objects.map(r=>r.id)).size!==count) throw Error('Expected 2000 distinct objects')
+  const byId=new Map(objects.map(o=>[o.id,o]))
+  if(objects.length!==count || byId.size!==count) throw Error('Expected 2000 distinct objects')
+  for(const item of expected) {
+    const saved=byId.get(item.id)
+    if(!saved || Object.keys(item).some(key=>saved[key]!==item[key])) throw Error('Seed mismatch for '+item.id)
+  }
+  console.log('Verified all seed fields', {resets, conflicts})
   if(temporary && process.env.SEED_ONLY){
     await writeFile(temporary,JSON.stringify({board_id:session.board_id,owner_token:session.owner_token}),{flag:'wx',mode:0o600})
     process.exit(0)

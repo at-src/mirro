@@ -1,5 +1,20 @@
 # Canvas load and navigation
 
+## Vercel frontend and Mumbai backend, 27 December 2026 IST
+
+The deployed app was revision `1bc4118`. The Vercel frontend forwarded HTTP to the same EC2 backend described below. Chrome connected directly to the secure WebSocket gateway. Hardware, browser version and viewport matched the 26 December measurements. A fresh browser context starts with empty browser storage. Neither the server nor its caches were reset between trials.
+
+From the repository root, set `BASE_URL` to the HTTPS frontend, `CHROME_PATH` to Chrome and `WARM=1`, then run `node web/tests/benchmark.mjs`. This creates a new board and submits 2,000 individual POST requests through six concurrent writers. Import time is separate from navigation time. The fresh measurement ends after painting all 2,000 objects and can precede the first WebSocket message.
+
+| Import client | Import seconds | Fresh after paint (ms) | Warm after paint (ms) | Pan callbacks/s |
+|---|---:|---|---|---|
+| Node, explicit object IDs | 59.08 | 1,969 / 1,779 / 1,020 | 472 / 456 / 380 | 126.7 / 104.1 / 129.0 |
+| Chrome HTTP/2, separate diagnostic run | 35.49 | 1,770 / 1,023 / 1,067 | 390 / 382 / 383 | 133.0 / 138.3 / 134.4 |
+
+Three earlier Node imports stopped on connection resets before reaching 2,000 writes. A separate diagnostic used Chrome page fetches for the import, closed that browser, and ran the same navigation measurements. That comparison does not establish the cause of the resets.
+
+The updated Node importer retries a reset once with an identical object ID, reports resets and retry conflicts, and checks all submitted fields by ID. Set `STRICT_TRANSPORT=1` to fail on the first reset. The completed Node run verified every field and recorded zero resets and zero retry conflicts. The slowest fresh result left only 31 ms of headroom, so these observations do not guarantee sub-two-second loads.
+
 ## Public HTTPS deployment, 26 December 2026
 
 Revision `2c27b33` ran on a single Mumbai EC2 t3.medium with standard CPU credits, 4 GiB RAM and a 30 GiB gp3 volume. The two realtime containers shared this host with Caddy, the API, the worker, PostgreSQL and Redis. The client was Chrome 159.0.8154.113 on Windows 11, an i5-10300H with 8 GB RAM and a 1440 × 900 viewport. Traffic crossed the public internet.
