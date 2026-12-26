@@ -18,7 +18,6 @@ import {
   type User,
 } from "./core";
 import Dashboard from "./Dashboard";
-const Editor = lazy(() => import("./Editor"));
 const path = location.pathname;
 const boardId = path.match(/^\/boards?\/([^/]+)/)?.[1];
 const share = path.match(/^\/join\/([^/]+)/)?.[1];
@@ -27,6 +26,27 @@ if (fragment.get("token")) {
   sessionStorage.setItem("token", fragment.get("token")!);
   history.replaceState({}, "", path + location.search);
 }
+
+// Start the bundle and both membership-checked requests alongside /me. Only
+// mount the room after Account has supplied a user (including offline recovery).
+const loadEditor = () => import("./Editor");
+function openBoard(id: string) {
+  const prefix = "/boards/" + id;
+  return {
+    id,
+    editor: loadEditor().catch(() => null),
+    metadata: Promise.all([
+      api<Board>(prefix),
+      api<{ generation: number }>(prefix + "/state"),
+    ]).then(
+      ([board, { generation }]) => ({ board, generation }),
+      (error: unknown) => ({ error }),
+    ),
+  };
+}
+const opening = boardId && token() ? openBoard(boardId) : null;
+const Editor = lazy(async () => (await opening?.editor) ?? loadEditor());
+
 function Auth() {
   const [register, setRegister] = useState(false);
   const [error, setError] = useState("");
@@ -176,9 +196,9 @@ function Account() {
       </div>
     );
   if (!user || share) return <div className="center">Opening Mirro…</div>;
-  return boardId ? (
+  return opening ? (
     <Suspense fallback={<div className="center">Opening canvas…</div>}>
-      <Editor id={boardId} user={user} />
+      <Editor id={opening.id} metadata={opening.metadata} user={user} />
     </Suspense>
   ) : (
     <Dashboard user={user} />
@@ -190,5 +210,18 @@ createRoot(document.getElementById("root")!).render(
     <Notices />
   </QueryClientProvider>,
 );
+async function installOfflineShell() {
+  // Don't compete with the first navigation for bandwidth while precaching
+  // optional export and font assets. Failure must not prevent online editing.
+  if (document.readyState !== "complete") {
+    await new Promise<void>((done) =>
+      window.addEventListener("load", () => done(), { once: true }),
+    );
+  }
+  if (opening) await Promise.all([opening.editor, opening.metadata]);
+  await navigator.serviceWorker.register("/sw.js");
+}
 if (import.meta.env.PROD && "serviceWorker" in navigator)
-  navigator.serviceWorker.register("/sw.js");
+  void installOfflineShell().catch((error) =>
+    console.warn("Unable to install offline support", error),
+  );

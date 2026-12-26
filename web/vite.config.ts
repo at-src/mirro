@@ -31,7 +31,12 @@ export default defineConfig({
           source: `
 const cacheName='mirro-${Date.now()}'
 const assets=${JSON.stringify(assets)}
-self.addEventListener('install',event=>event.waitUntil(caches.open(cacheName).then(c=>c.addAll(assets))))
+self.addEventListener('install',event=>event.waitUntil(caches.open(cacheName).then(c=>
+  c.addAll(assets.map(url=>new Request(url,{
+    priority:'low',
+    cache:url.startsWith('/assets/')?'force-cache':'reload'
+  })))
+)))
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
   for(const key of await caches.keys()) if(key.startsWith('mirro-') && key!==cacheName)await caches.delete(key)
   await self.clients.claim()

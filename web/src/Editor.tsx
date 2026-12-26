@@ -32,8 +32,12 @@ import { Discussion, Sharing, Versions, Facilitator, Recorder } from "./Panels";
 import type { Comment } from "./Panels";
 
 type Meta = { board: Board; generation: number };
-type Props = { id: string; user: User };
-export default function Editor({ id, user }: Props) {
+type Props = {
+  id: string;
+  user: User;
+  metadata: Promise<Meta | { error: unknown }>;
+};
+export default function Editor({ id, user, metadata }: Props) {
   const [meta, set] = useState<Meta>();
   const [error, fail] = useState<unknown>();
   const key = "mirro:board:" + user.id + ":" + id;
@@ -41,10 +45,9 @@ export default function Editor({ id, user }: Props) {
     let closed = false;
     async function load() {
       try {
-        const [board, { generation }] = await Promise.all([
-          api<Board>("/boards/" + id),
-          api<{ generation: number }>("/boards/" + id + "/state"),
-        ]);
+        const initial = await metadata;
+        if ("error" in initial) throw initial.error;
+        const { board, generation } = initial;
         const old = localStorage.getItem(key);
         if (old && JSON.parse(old).generation !== generation)
           localStorage.setItem(
@@ -64,7 +67,7 @@ export default function Editor({ id, user }: Props) {
     return () => {
       closed = true;
     };
-  }, [id, key]);
+  }, [metadata, key]);
   if (!meta)
     return (
       <div className="center">
