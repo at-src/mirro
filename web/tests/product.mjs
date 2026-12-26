@@ -13,17 +13,37 @@ for (const page of [owner, guest]) {
 }
 const button = (p, name) => p.getByRole("button", { name, exact: true });
 async function register(page, name) {
+  const email = crypto.randomUUID() + "@example.org";
+  const password = crypto.randomUUID();
   await button(page, "Create account").click();
   await page.getByLabel("Full name").fill(name);
-  await page.getByLabel("Email").fill(crypto.randomUUID() + "@example.org");
-  await page.getByLabel("Password").fill(crypto.randomUUID());
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
   await button(page, "Create account").click();
+  return { email, password };
 }
 try {
   await owner.goto(base);
   await owner.screenshot({ path: "test-results/auth.png" });
-  await register(owner, "Morgan");
+  const redundant = [];
+  const track = (request) => {
+    if (request.isNavigationRequest() || new URL(request.url()).pathname === "/api/me")
+      redundant.push(new URL(request.url()).pathname);
+  };
+  owner.on("request", track);
+  const account = await register(owner, "Morgan");
   await button(owner, "New board").waitFor();
+  owner.off("request", track);
+  assert.deepEqual(redundant, []);
+  await owner.locator('.sidebar [title="Sign out"]').click();
+  await owner.getByLabel("Email").fill(account.email);
+  await owner.getByLabel("Password").fill(account.password);
+  owner.on("request", track);
+  await button(owner, "Sign in").click();
+  await owner.locator(".sidebar .tile").first().waitFor();
+  owner.off("request", track);
+  assert.deepEqual(redundant, []);
+  console.log("Registration and login opened the workspace without reloading or fetching /me again");
   await owner.screenshot({ path: "test-results/dashboard.png" });
   await owner.getByText("Retrospective", { exact: true }).click();
   await button(owner, "Create board").click();

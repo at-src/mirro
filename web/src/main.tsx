@@ -49,9 +49,12 @@ function openBoard(id: string) {
     ),
   };
 }
-const opening = boardId && token() ? openBoard(boardId) : null;
+function startSession() {
+  return { opening: boardId ? openBoard(boardId) : null };
+}
+const initialSession = token() ? startSession() : null;
 
-function Auth() {
+function Auth({ onSuccess }: { onSuccess: (user: User) => void }) {
   const [register, setRegister] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -66,12 +69,12 @@ function Auth() {
             setError("");
             try {
               const fields = Object.fromEntries(new FormData(e.currentTarget));
-              const result = await api<{ token: string }>(
+              const result = await api<{ token: string; user: User }>(
                 "/auth/" + (register ? "register" : "login"),
                 fields,
               );
               localStorage.setItem("token", result.token);
-              location.reload();
+              onSuccess(result.user);
             } catch (e) {
               setError((e as Error).message);
               setBusy(false);
@@ -173,7 +176,7 @@ function Auth() {
     </main>
   );
 }
-function Account() {
+function Account({ opening }: ReturnType<typeof startSession>) {
   const { data, error } = useData<User>("/me");
   const [bundle, setBundle] = useState<Awaited<ReturnType<typeof loadEditor>>>();
   const [bundleError, setBundleError] = useState<unknown>();
@@ -182,7 +185,14 @@ function Account() {
     // otherwise delays displaying even an already-downloaded editor.
     if (opening) void opening.editor.then(module => module ?? loadEditor())
       .then(setBundle, setBundleError);
-  }, []);
+    // On a returning visit the dashboard requests can overlap /me. Each
+    // endpoint checks membership, and rendering still waits for identity.
+    if (!opening && !share && !data) {
+      for (const path of ["/workspaces", "/boards"]) {
+        void query.prefetchQuery({queryKey:[path], queryFn: () => api(path)});
+      }
+    }
+  }, [opening]);
   const [joinError, setError] = useState("");
   const cache = "mirro:account:" + token().slice(-24);
   useEffect(() => {
@@ -214,13 +224,31 @@ function Account() {
   const Editor = bundle.default;
   return <Editor id={opening.id} metadata={opening.metadata} user={user} />;
 }
+function App() {
+  const [session, setSession] = useState(initialSession);
+  useEffect(() => {
+    if (session && import.meta.env.PROD && "serviceWorker" in navigator) {
+      void installOfflineShell(!!session.opening).catch((error) =>
+        console.warn("Unable to install offline support", error),
+      );
+    }
+  }, [session]);
+  if (session) return <Account opening={session.opening} />;
+  return (
+    <Auth onSuccess={(user) => {
+      // The login and registration responses include the authenticated profile.
+      query.setQueryData(["/me"], user);
+      setSession(startSession());
+    }} />
+  );
+}
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={query}>
-    {token() ? <Account /> : <Auth />}
+    <App />
     <Notices />
   </QueryClientProvider>,
 );
-async function installOfflineShell() {
+async function installOfflineShell(opening: boolean) {
   // Don't compete with the first navigation for bandwidth while precaching
   // optional export and font assets. Failure must not prevent online editing.
   if (opening) {
@@ -245,7 +273,3 @@ async function installOfflineShell() {
   }
   await navigator.serviceWorker.register("/sw.js");
 }
-if (import.meta.env.PROD && "serviceWorker" in navigator)
-  void installOfflineShell().catch((error) =>
-    console.warn("Unable to install offline support", error),
-  );
