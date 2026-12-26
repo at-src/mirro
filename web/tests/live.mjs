@@ -2,9 +2,7 @@
 import { chromium, expect } from "@playwright/test";
 import assert from "node:assert/strict";
 const base = process.env.BASE_URL || "http://127.0.0.1:5173";
-const browser = await chromium.launch({
-  channel: process.env.BROWSER_CHANNEL || "chrome",
-});
+const browsers = [];
 const post = async (path, token, body, method = "POST", status = 200) => {
   const res = await fetch(base + "/api" + path, {
     method,
@@ -20,6 +18,11 @@ const post = async (path, token, body, method = "POST", status = 200) => {
 };
 const errors = [];
 try {
+  for (let n = 0; n < (process.env.SIX_BROWSERS ? 6 : 1); n++) {
+    browsers.push(await chromium.launch({
+      channel: process.env.BROWSER_CHANNEL || "chrome",
+    }));
+  }
   const { board_id, owner_token, editor_token, viewer_token, commenter_token } =
     await post("/eval/session");
   const path = "/boards/" + board_id;
@@ -51,7 +54,7 @@ try {
   }
   const tabs = await Promise.all(
     Array.from({ length: 6 }, async (_, i) => {
-      const page = await browser.newPage({
+      const page = await browsers[i % browsers.length].newPage({
         viewport: { width: 1280, height: 810 },
       });
       page.on("pageerror", (e) => {
@@ -74,7 +77,7 @@ try {
       return page;
     }),
   );
-  console.log("6 independent browser contexts online");
+  console.log("6 independent contexts online in", browsers.length, "browser processes");
   await Promise.all(tabs.map(t => expect(t.locator(".people")).toHaveText(/\+1$/, {timeout: 10000})))
   console.log("presence converged across all six accounts")
   async function write(page, i) {
@@ -147,5 +150,5 @@ try {
   console.log("all browsers entered restored generation");
   assert.deepEqual(errors, []);
 } finally {
-  await browser.close();
+  await Promise.all(browsers.map((browser) => browser.close()));
 }

@@ -62,17 +62,31 @@ export async function api<T = unknown>(
   path: string,
   body?: unknown,
   method = body === undefined ? "GET" : "POST",
+  idempotencyKey?: string,
 ): Promise<T> {
   const headers: Record<string, string> = {};
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   if (token()) headers.Authorization = "Bearer " + token();
   const data = body instanceof FormData ? body : JSON.stringify(body);
   if (typeof data === "string") headers["Content-Type"] = "application/json";
-  const res = await fetch("/api" + path, {
-    method,
-    headers,
-    body: data,
-    cache: "no-store",
+  const send = () =>
+    fetch("/api" + path, {
+      method,
+      headers,
+      body: data,
+      cache: "no-store",
+    });
+  // Only keyed AI submissions can safely replay an ambiguous response.
+  const first = await send().catch((error) => {
+    if (!idempotencyKey || !(error instanceof TypeError)) throw error;
+    return null;
   });
+  let res = first;
+  if (!res || (idempotencyKey && [502, 503, 504].includes(res.status))) {
+    await res?.body?.cancel().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    res = await send();
+  }
   const value = await res.json().catch(() => null);
   if (!res.ok) {
     if (res.status === 401 && path === "/me") logout();

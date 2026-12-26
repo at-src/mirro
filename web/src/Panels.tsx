@@ -465,16 +465,22 @@ export function Facilitator({
   async function run(kind: string) {
     pending(true);
     try {
-      const created = await api<Job>(path, {
-        kind,
-        prompt: kind === "diagram" ? prompt : undefined,
-        object_ids:
-          kind === "cluster"
-            ? sticky
-            : kind === "critique" && selected.length
-              ? selected
-              : undefined,
-      });
+      const requestKey = crypto.getRandomValues(new Uint32Array(4)).join("-");
+      const created = await api<Job>(
+        path,
+        {
+          kind,
+          prompt: kind === "diagram" ? prompt : undefined,
+          object_ids:
+            kind === "cluster"
+              ? sticky
+              : kind === "critique" && selected.length
+                ? selected
+                : undefined,
+        },
+        "POST",
+        requestKey,
+      );
       sessionStorage.setItem(path, created.id);
       track(created.id);
       finish(false);

@@ -3,16 +3,21 @@ import { chromium, expect } from "@playwright/test";
 import assert from "node:assert/strict";
 import path from "node:path";
 const tasks = new Set(process.argv.slice(2));
-if (process.env.MIRRO_PROVIDER_CHECK !== "yes" || !tasks.size)
+const fixture = process.env.MIRRO_PROVIDER_CHECK === "fixture";
+if ((!fixture && process.env.MIRRO_PROVIDER_CHECK !== "yes") || !tasks.size)
   throw Error("Opt in to a paid provider run and specify test names");
-const host = "http://127.0.0.1:5173";
+const host = fixture ? "http://127.0.0.1:18170" : "http://127.0.0.1:5173";
 const args = tasks.has("voice")
   ? [
       "--use-fake-device-for-media-stream",
       "--use-fake-ui-for-media-stream",
-      "--use-file-for-fake-audio-capture=" +
-        path.resolve(process.env.SAMPLE_WAV) +
-        "%noloop",
+      ...(fixture
+        ? []
+        : [
+            "--use-file-for-fake-audio-capture=" +
+              path.resolve(process.env.SAMPLE_WAV) +
+              "%noloop",
+          ]),
     ]
   : [];
 const browser = await chromium.launch({ channel: "chrome", args });
@@ -46,7 +51,9 @@ async function scenario(kind) {
     kind === "critique"
       ? ["API server", "Single primary database"]
       : ["summary", "cluster"].includes(kind)
-        ? seed
+        ? fixture && kind === "cluster"
+          ? seed.slice(0, 2)
+          : seed
         : [];
   const ids = [];
   for (const [i, text] of labels.entries()) {
@@ -132,7 +139,12 @@ async function scenario(kind) {
       assert(r.ok(), "transcription failed");
       await counts(1);
       const [note] = await read();
-      assert(note.type === "sticky" && /backup|database/i.test(note.text));
+      assert(
+        note.type === "sticky" &&
+          (fixture
+            ? note.text === "Review cache policy"
+            : /backup|database/i.test(note.text)),
+      );
       console.log("Speech match", note.text.slice(0, 95));
       await btn(a, "Undo").click();
       await counts(0);
@@ -140,6 +152,20 @@ async function scenario(kind) {
     }
     if (kind === "cluster") await a.keyboard.press("Control+a");
     await btn(a, "Facilitator").click();
+    let firstJob, firstKey;
+    if (fixture && kind === "cluster") {
+      // The API accepted the job, but the gateway lost its response.
+      await a.route(
+        "**" + url + "/jobs",
+        async (route) => {
+          const sent = await route.fetch();
+          firstJob = (await sent.json()).id;
+          firstKey = route.request().headers()["idempotency-key"];
+          await route.fulfill({ status: 503, body: "" });
+        },
+        { times: 1 },
+      );
+    }
     if (kind === "diagram")
       await a
         .locator(".panel textarea")
@@ -147,20 +173,29 @@ async function scenario(kind) {
           "Draw the architecture of a URL shortener with a client, service, cache and database.",
         );
     const jobResponse = a.waitForResponse(
-      (r) => r.url().endsWith("/jobs") && r.request().method() === "POST",
+      (r) =>
+        r.url().endsWith("/jobs") &&
+        r.request().method() === "POST" &&
+        !(firstJob && r.status() === 503),
     );
     await btn(
       a,
       {
         diagram: "Generate diagram",
         summary: "Summarize and find action items",
-        cluster: "Cluster 4 sticky notes",
+        cluster: "Cluster " + ids.length + " sticky notes",
         critique: "Critique system design",
       }[kind],
     ).click();
     const response = await jobResponse;
     assert(response.ok(), "submit HTTP " + response.status());
     const job = await response.json();
+    if (fixture && kind === "cluster") {
+      assert(firstKey && firstJob);
+      assert.equal(response.request().headers()["idempotency-key"], firstKey);
+      assert.equal(job.id, firstJob);
+      console.log("PASS lost response retried with one durable job");
+    }
     await a
       .locator(".panel .thread b")
       .filter({ hasText: /completed|failed/ })
@@ -216,7 +251,7 @@ async function scenario(kind) {
         frames.map((o) => o.text),
       );
       assert(
-        frames.length >= 2 &&
+        frames.length >= (fixture ? 1 : 2) &&
           current
             .filter((o) => o.type === "sticky")
             .every((o) => frames.some((f) => f.id === o.frameId)),
@@ -234,14 +269,22 @@ async function scenario(kind) {
     if (kind === "summary") {
       // The other user has not panned or zoomed. Edit the generated native
       // label with the regular canvas text tool before reversing the AI job.
-      const object = current.find(o => o.id === subject);
+      const object = current.find((o) => o.id === subject);
       const surface = b.locator(".mc-input");
-      await surface.dblclick({position:{x:92+object.x+28, y:100+object.y+28}})
-      await b.locator(".mc-editor").fill("Human clarification")
-      await b.keyboard.press("Enter")
-      await expect.poll(async () => (await read()).find(o=>o.id===subject)?.text).toBe("Human clarification")
+      await surface.dblclick({
+        position: { x: 92 + object.x + 28, y: 100 + object.y + 28 },
+      });
+      await b.locator(".mc-editor").fill("Human clarification");
+      await b.keyboard.press("Enter");
+      await expect
+        .poll(async () => (await read()).find((o) => o.id === subject)?.text)
+        .toBe("Human clarification");
     } else {
-      await req("/objects/" + subject, { text: "Human clarification" }, "PATCH");
+      await req(
+        "/objects/" + subject,
+        { text: "Human clarification" },
+        "PATCH",
+      );
     }
     await btn(b, "Facilitator").click();
     const undo = b.getByRole("button", { name: /Undo AI edit/ }).first();
@@ -250,7 +293,11 @@ async function scenario(kind) {
     await counts(expected);
     const after = await read();
     assert(after.find((o) => o.id === subject)?.text === "Human clarification");
-    if (kind==="summary") assert(!after.find(o=>o.id===subject).frameId, "Removed frame still referenced");
+    if (kind === "summary")
+      assert(
+        !after.find((o) => o.id === subject).frameId,
+        "Removed frame still referenced",
+      );
     if (kind === "cluster")
       assert(
         before.every((o) =>
