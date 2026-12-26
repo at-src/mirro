@@ -1,0 +1,486 @@
+import {
+  forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
+  type PointerEvent as Pointer,
+} from 'react'
+import { Stage, Layer, Shape } from 'react-konva'
+import {
+  ArrowUpRight, Circle, Copy, Frame, Hand, Maximize, MessageCircle, Minus, MousePointer2, Pencil,
+  Plus, Redo2, Square, StickyNote, Trash2, Type, Undo2, type LucideIcon
+} from 'lucide-react'
+import type { Awareness } from 'y-protocols/awareness'
+import type * as Y from 'yjs'
+import {
+  bounds, box, center, delta, duplicate, extent, frameContents, hit, insert, line,
+  makeItem, ordered, overlaps, sizes, template, type Box, type Camera, type Item, type Items, type Kind, type Point,
+} from './model'
+import { accent, exportBoard, fill, fontSize, handles, render, type Format } from './render'
+import { PeerCursors, TextEdit, useHistory, useItems } from './shared'
+import './canvas.css'
+
+type Tool = 'select' | 'pan' | 'comment' | Kind
+type Props = {
+  doc:Y.Doc; awareness:Awareness; canEdit:boolean; canComment:boolean
+  onSelect:(ids:string[])=>void; onComment:(id:string)=>void; comments:Record<string,number>
+}
+export type CanvasHandle = {
+  undo:()=>void; redo:()=>void; fit:()=>void; focus:(id:string)=>void
+  sticky:(text:string)=>void; template:(name:'retro'|'journey')=>void
+  exportAs:(format:Format)=>Promise<void>; commentMode:()=>void
+}
+
+const tools:[Tool,LucideIcon,string,string][] = [
+  ['select',MousePointer2,'Select','V'],['pan',Hand,'Pan','H'],
+  ['sticky',StickyNote,'Sticky note','N'],['text',Type,'Text','T'],
+  ['rect',Square,'Rectangle','R'],['ellipse',Circle,'Ellipse','O'],
+  ['connector',ArrowUpRight,'Connector','L'],['frame',Frame,'Frame','F'],
+  ['comment',MessageCircle,'Comment','C'],
+]
+const fills = ['#ffeb99','#ffcca5','#ffbbd3','#e7ddff','#bfdbff','#aae8d4','#fffaf3']
+const inks = ['#292736','#9b4426','#b13a7b','#6545ed','#266cda','#008167','#8d8999']
+type Gesture =
+  | {mode:'pan'; start:Point; camera:Camera}
+  | {mode:'select'; start:Point; keep:string[]}
+  | {mode:'move'; start:Point; original:Item[]}
+  | {mode:'resize'; start:Point; original:Item; index:number}
+  | {mode:'insert'; start:Point; item:Item}
+  | {mode:'pinch'; start:Point; distance:number; camera:Camera}
+
+function limit(z:number) { return Math.min(5,Math.max(.03,z)) }
+function world(p:Point,c:Camera):Point { return {x:(p.x-c.x)/c.zoom,y:(p.y-c.y)/c.zoom} }
+function screen(p:Point,c:Camera):Point { return {x:c.x+p.x*c.zoom,y:c.y+p.y*c.zoom} }
+function at(world:Point,screen:Point,zoom:number):Camera {
+  return {x:screen.x-world.x*zoom,y:screen.y-world.y*zoom,zoom}
+}
+function dist(a:Point,b:Point) { return Math.hypot(a.x-b.x,a.y-b.y) }
+function pair(points:Map<number,Point>) {
+  const [a,b] = points.values()
+  return {mid:center(box(a,b)),distance:Math.max(1,dist(a,b))}
+}
+function pick(ids:string[],items:Items) {
+  return ids.map(id=>items.get(id)).filter((i):i is Item=>!!i)
+}
+
+const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,canEdit,canComment,onSelect,onComment,comments},ref) {
+  const store = doc.getMap<Y.Map<unknown>>('objects')
+  const items = useItems(store)
+  const history = useHistory(store)
+  const host = useRef<HTMLDivElement>(null)
+  const [size,setSize] = useState({x:800,y:600})
+  const [cam,setCam] = useState<Camera>({x:92,y:100,zoom:1})
+  const [tool,setTool] = useState<Tool>('select')
+  const [space,setSpace] = useState(false)
+  const [selected,select] = useState<string[]>([])
+  const [editing,edit] = useState<string>()
+  const [marquee,setMarquee] = useState<Box>()
+  const [ghosts,preview] = useState<Item[]>([])
+  const gesture = useRef<Gesture|null>(null)
+  const pointers = useRef(new Map<number,Point>())
+  const cursorTime = useRef(0)
+  const clipboard = useRef<Item[]>([])
+  const [hover,setHover] = useState('')
+  const [hint,showHint] = useState(true)
+  const base = useMemo(()=>ordered(items),[items])
+  const view = useMemo(()=>{
+    if (!ghosts.length) return items
+    const all = new Map(items)
+    ghosts.forEach(o=>all.set(o.id,o))
+    return all
+  },[items,ghosts])
+  const scene = useMemo(()=>view===items ? base : ordered(view),[view,base,items])
+  const active = pick(selected,view)
+  const single = active.length === 1 ? active[0] : undefined
+  const first = active[0]
+  const textItem = editing && canEdit ? items.get(editing) : undefined
+  const z = cam.zoom
+  const allowed = (t:Tool) => t==='pan'||t==='select'||(t==='comment'?canComment:canEdit)
+  const middle = {x:size.x/2,y:size.y/2+15}
+
+  useEffect(()=>{ onSelect(selected) },[selected,onSelect])
+  useEffect(()=>{
+    if (selected.some(id=>!items.has(id))) select(selected.filter(id=>items.has(id)))
+    if (editing && !items.has(editing)) edit(undefined)
+  },[items,selected,editing])
+
+  useLayoutEffect(()=>{
+    const el = host.current!
+    const observer = new ResizeObserver(()=>setSize({x:el.clientWidth,y:el.clientHeight}))
+    observer.observe(el)
+    const wheel = (e:WheelEvent) => {
+      e.preventDefault()
+      const r = el.getBoundingClientRect()
+      const pos = {x:e.clientX-r.left,y:e.clientY-r.top}
+      if (e.shiftKey || (!e.ctrlKey && Math.abs(e.deltaX)>1)) {
+        setCam(c=>({...c,x:c.x-(e.deltaX||e.deltaY),y:c.y-(e.shiftKey?0:e.deltaY)}))
+      } else {
+        const dy = Math.max(-150,Math.min(150,e.deltaY*(e.deltaMode===1?32:1)))
+        setCam(c=>at(world(pos,c),pos,limit(c.zoom*Math.exp(-dy*(e.ctrlKey?.009:.002)))))
+      }
+    }
+    el.addEventListener('wheel',wheel,{passive:false})
+    return ()=>{ observer.disconnect(); el.removeEventListener('wheel',wheel) }
+  },[])
+
+  function commit(fn:()=>void) {
+    if (!canEdit) return
+    history.ref.current?.stopCapturing()
+    doc.transact(fn)
+    history.ref.current?.stopCapturing()
+  }
+  function undo() { if (canEdit) history.ref.current?.undo() }
+  function redo() { if (canEdit) history.ref.current?.redo() }
+  function change(id:string,patch:Partial<Item>) {
+    const r = store.get(id)
+    if (!r) return
+    for (const [k,v] of Object.entries(patch)) {
+      if (v === undefined) r.delete(k)
+      else if (r.get(k) !== v) r.set(k,v)
+    }
+  }
+  function add(list:Item[]) {
+    if (!canEdit) return
+    commit(()=>list.forEach(r=>insert(store,r)))
+    select(list.map(r=>r.id))
+    setTool('select')
+  }
+  function fit(list=base) {
+    if (!list.length) { setCam({x:92,y:100,zoom:1}); return }
+    const b = extent(list,items)
+    const zoom = limit(Math.min(1.2,(size.x-162)/Math.max(1,b.w),(size.y-212)/Math.max(1,b.h)))
+    setCam(at(center(b),middle,zoom))
+  }
+  function focus(id:string) {
+    const r = items.get(id)
+    if (r) {
+      fit([r])
+      select([id])
+    }
+  }
+  function remove() {
+    commit(()=>{
+      const ids = new Set(selected)
+      for (const r of base) {
+        if (ids.has(r.id) || (r.type==='connector' && (ids.has(r.from||'') || ids.has(r.to||'')))) store.delete(r.id)
+      }
+    })
+    select([])
+  }
+  function copy() {
+    clipboard.current = pick(frameContents(selected,items),items)
+  }
+  function paste() {
+    if (!clipboard.current.length) return
+    clipboard.current = duplicate(clipboard.current,{x:24/z,y:24/z})
+    add(clipboard.current)
+  }
+  function zoomTo(zoom:number) { setCam(at(world(middle,cam),middle,limit(zoom))) }
+  function activate(t:Tool) {
+    if (!allowed(t)) return
+    setTool(t)
+    if (t !== 'select') select([])
+    if (t !== 'select' && t !== 'pan') showHint(false)
+  }
+  function finishEdit() {
+    edit(undefined)
+    history.ref.current?.stopCapturing()
+  }
+  function beginEdit(r?:Item) {
+    if (r && canEdit && r.type!=='connector') {
+      history.ref.current?.stopCapturing()
+      edit(r.id)
+    }
+  }
+  useImperativeHandle(ref,()=>({
+    undo,redo,focus,fit:()=>fit(),commentMode:()=>activate('comment'),
+    exportAs:(format)=>exportBoard(items,format),
+    sticky:(text)=>{
+      const p = world(middle,cam)
+      add([makeItem('sticky',p.x-92,p.y-84,{text})])
+    },
+    template:(name)=>{
+      const p = world(middle,cam)
+      const x = items.size ? Math.max(...base.map(r=>r.x+r.w))+80 : p.x
+      const list = template(name,{x,y:p.y})
+      add(list)
+      fit(list)
+      select([])
+    },
+  }))
+
+  function local(e:Pointer) {
+    const r = host.current!.getBoundingClientRect()
+    return {x:e.clientX-r.left,y:e.clientY-r.top}
+  }
+  function objectAt(p:Point, target=false, avoid?:string) {
+    for (let i=base.length-1;i>=0;i--) {
+      const r = base[i]
+      if (target && (r.type==='connector' || r.type==='frame' || r.id===avoid)) continue
+      if (hit(r,p,items,z)) return r
+    }
+  }
+  function handleAt(p:Point) {
+    return canEdit && single ? handles(single,view).findIndex(c=>dist(c,p)*z<=9) : -1
+  }
+  function down(e:Pointer<HTMLDivElement>) {
+    if (e.button>1) return
+    if (editing) finishEdit()
+    e.currentTarget.focus({preventScroll:true})
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const pos = local(e)
+    const p = world(pos,cam)
+    pointers.current.set(e.pointerId,pos)
+    if (pointers.current.size>=2) {
+      const {distance,mid} = pair(pointers.current)
+      gesture.current = {mode:'pinch',camera:cam,start:world(mid,cam),distance}
+      preview([])
+      setMarquee(undefined)
+      return
+    }
+    if (tool==='pan' || space || e.button===1) {
+      gesture.current = {mode:'pan',camera:cam,start:pos}
+      return
+    }
+    const r = objectAt(p)
+    if (tool==='comment') {
+      if (r && canComment) { onComment(r.id); select([r.id]); setTool('select') }
+      return
+    }
+    if (tool!=='select' && canEdit) {
+      const item = makeItem(tool,p.x,p.y,tool==='connector'?{from:objectAt(p,true)?.id}:{})
+      gesture.current = {mode:'insert',start:p,item}
+      return
+    }
+    const index = handleAt(p)
+    if (index>=0 && single) {
+      gesture.current = {mode:'resize',start:p,original:single,index}
+      return
+    }
+    if (!r) {
+      if (!e.shiftKey) select([])
+      gesture.current = {mode:'select',start:p,keep:e.shiftKey?selected:[]}
+      return
+    }
+    const already = selected.includes(r.id)
+    const ids = e.shiftKey ? (already ? selected.filter(id=>id!==r.id) : [...selected,r.id]) : already ? selected : [r.id]
+    select(ids)
+    if (canEdit && ids.includes(r.id)) {
+      gesture.current = {mode:'move',start:p,original:pick(frameContents(ids,items),items)}
+    }
+  }
+
+  function draft(g:Gesture,p:Point): Item[] {
+    const d = delta(p,g.start)
+    const dragged = dist(p,g.start)*z>3
+    switch (g.mode) {
+      case 'move':
+        return dragged ? g.original.map(r=>({...r,x:r.x+d.x,y:r.y+d.y})) : []
+      case 'resize': {
+        const r = g.original
+        if (r.type==='connector') {
+          const [a,b] = line(r,items)
+          if (g.index===0) return [{...r,x:p.x,y:p.y,w:b.x-p.x,h:b.y-p.y,from:objectAt(p,true,r.to)?.id}]
+          return [{...r,x:a.x,y:a.y,w:p.x-a.x,h:p.y-a.y,to:objectAt(p,true,r.from)?.id}]
+        }
+        const anchor = handles(r,items)[(g.index+2)%4]
+        const shape = box(anchor,p)
+        return [{...r,...shape,w:Math.max(32,shape.w),h:Math.max(28,shape.h)}]
+      }
+      case 'insert': {
+        const r = g.item
+        if (r.type==='connector') {
+          return [{...r,w:dragged?d.x:160,h:dragged?d.y:0,to:dragged?objectAt(p,true,r.from)?.id:undefined}]
+        }
+        if (!dragged) {
+          const [w,h] = sizes[r.type]
+          return [{...r,x:g.start.x-w/2,y:g.start.y-h/2}]
+        }
+        const b = box(g.start,p)
+        return [{...r,...b,w:Math.max(b.w,40),h:Math.max(b.h,34)}]
+      }
+      default:return []
+    }
+  }
+
+  function move(e:Pointer<HTMLDivElement>) {
+    const pos = local(e)
+    const p = world(pos,cam)
+    if (performance.now()-cursorTime.current > 45) {
+      cursorTime.current=performance.now()
+      awareness.setLocalStateField('cursor',p)
+    }
+    if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId,pos)
+    const g = gesture.current
+    if (!g) {
+      const idx = handleAt(p)
+      setHover(idx>=0 ? (idx%2?'nesw-resize':'nwse-resize') : objectAt(p) ? 'move' : '')
+    } else if (g.mode==='pan') {
+      const d = delta(pos,g.start)
+      setCam({...g.camera,x:g.camera.x+d.x,y:g.camera.y+d.y})
+    } else if (g.mode==='pinch') {
+      if (pointers.current.size>=2) {
+        const {mid,distance} = pair(pointers.current)
+        setCam(at(g.start,mid,limit(g.camera.zoom*distance/g.distance)))
+      }
+    } else if (g.mode==='select') {
+      setMarquee(box(g.start,p))
+    } else preview(draft(g,p))
+  }
+
+  function cancel() {
+    gesture.current=null
+    preview([])
+    setMarquee(undefined)
+  }
+  function up(e:Pointer<HTMLDivElement>) {
+    pointers.current.delete(e.pointerId)
+    const g = gesture.current
+    if (!g) return
+    cancel()
+    const p = world(local(e),cam)
+    if (g.mode==='select' && dist(g.start,p)*z>3) {
+      const b = box(g.start,p)
+      select([...new Set([...g.keep,...base.filter(r=>overlaps(b,bounds(r,items))).map(r=>r.id)])])
+    }
+    if (!canEdit) return
+    const changes = draft(g,p)
+    if (g.mode==='insert') {
+      add(changes)
+      if (['sticky','text'].includes(g.item.type)) beginEdit(changes[0])
+    } else if (g.mode==='move') {
+      commit(()=>changes.forEach(({id,x,y})=>change(id,{x,y})))
+    } else if (g.mode==='resize' && dist(g.start,p)*z>1) {
+      const {id,x,y,w,h,from,to,type} = changes[0]
+      commit(()=>change(id,type==='connector'?{x,y,w,h,from,to}:{x,y,w,h}))
+    }
+  }
+
+  useEffect(()=>{
+    function key(e:KeyboardEvent) {
+      const node = e.target as HTMLElement
+      if (node.closest('input, textarea, [contenteditable], select') || document.querySelector('[role=dialog]')) return
+      const k = e.key.toLowerCase()
+      if (e.metaKey || e.ctrlKey) {
+        if (k==='z') e.shiftKey?redo():undo()
+        else if (k==='y') redo()
+        else if (k==='a') select([...items.keys()])
+        else if (k==='d') { copy(); paste() }
+        else if (k==='c' && selected.length) copy()
+        else if (k==='x' && canEdit && selected.length) { copy(); remove() }
+        else if (k==='v' && canEdit && clipboard.current.length) paste()
+        else return
+      } else if (k==='escape') {
+        cancel()
+        activate('select')
+        select([])
+      } else if (k===' ') setSpace(true)
+      else if (k==='enter' && single) beginEdit(single)
+      else if (k==='0') fit()
+      else if ((k==='delete'||k==='backspace') && canEdit) remove()
+      else {
+        const tool = tools.find(([, , ,shortcut])=>shortcut.toLowerCase()===k)
+        if (!tool) return
+        activate(tool[0])
+      }
+      e.preventDefault()
+    }
+    function release(e:KeyboardEvent) { if (e.key===' ') setSpace(false) }
+    function blur() { setSpace(false); pointers.current.clear(); cancel() }
+    window.addEventListener('keydown',key)
+    window.addEventListener('keyup',release)
+    window.addEventListener('blur',blur)
+    return ()=>{
+      window.removeEventListener('keydown',key)
+      window.removeEventListener('keyup',release)
+      window.removeEventListener('blur',blur)
+    }
+  })
+
+  function style(ids:string[],patch:Partial<Item>) { commit(()=>ids.forEach(id=>change(id,patch))) }
+  const pitch = 24*z*Math.pow(2,Math.ceil(Math.log2(13/(24*z))))
+  const cursor = tool==='pan'||space ? 'grab' : tool==='text' ? 'text' : tool!=='select' ? 'crosshair' : hover || 'default'
+  const screenBox = (r:Box)=>({left:cam.x+z*r.x,top:cam.y+z*r.y,width:z*r.w,height:z*r.h})
+  const actionColors = first && ['text','connector'].includes(first.type)?inks:fills
+
+  return <div className="mc-root" ref={host} style={{backgroundSize:pitch+'px '+pitch+'px',backgroundPosition:cam.x+'px '+cam.y+'px'}}>
+    <div className="mc-input" tabIndex={0} role="application" aria-label="Whiteboard" style={{cursor}}
+      onPointerDown={down} onPointerMove={move} onPointerUp={up}
+      onPointerCancel={e=>{pointers.current.delete(e.pointerId);cancel()}}
+      onPointerLeave={()=>awareness.setLocalStateField('cursor',null)}
+      onDoubleClick={e=>{
+        const r = host.current!.getBoundingClientRect()
+        const p = world({x:e.clientX-r.left,y:e.clientY-r.top},cam)
+        if (tool==='select') beginEdit(objectAt(p))
+      }}>
+      <Stage width={size.x} height={size.y} listening={false}>
+        <Layer listening={false}>
+          <Shape perfectDrawEnabled={false} listening={false}
+            sceneFunc={ctx=>{
+              render(ctx._context,cam,size,scene,view,textItem?.id)
+              // This changes after a draw, not when sync merely reports a connected socket.
+              const el = host.current
+              if (el && el.dataset.renderedObjects !== String(items.size)) {
+                el.dataset.renderedObjects = String(items.size)
+                performance.mark('mirro:rendered:' + items.size)
+              }
+            }}/>
+        </Layer>
+      </Stage>
+    </div>
+
+    {active.map(r=><div className="mc-outline" data-object-id={r.id} key={r.id} style={screenBox(bounds(r,view))}/>)}
+    {single && canEdit && !editing && handles(single,view).map((p,i)=>{
+      const {x,y} = screen(p,cam)
+      return <div key={i} className="mc-handle" style={{left:x,top:y}}/>
+    })}
+    {marquee && <div className="mc-marquee" style={screenBox(marquee)}/>}
+    {Object.entries(comments).map(([id,count])=>{
+      const r = view.get(id)
+      if (!r || count<1) return null
+      const b = bounds(r,view)
+      const p = screen({x:b.x+b.w,y:b.y},cam)
+      return <button className="mc-pin" key={id} title="Open comments" style={{left:p.x-8,top:p.y-26}}
+        onClick={()=>{select([id]);onComment(id)}}>{count}</button>
+    })}
+    <PeerCursors awareness={awareness} cam={cam}/>
+    {textItem && <TextEdit key={textItem.id} store={store} item={textItem} cam={cam} finish={finishEdit} undo={undo} redo={redo}/>}
+
+    <div className="mc-tools mc-float" role="toolbar" aria-label="Drawing tools">
+      {tools.filter(([id])=>allowed(id)).map(([id,Icon,label,key])=>
+        <button type="button" key={id} aria-label={label} data-tool={id} aria-pressed={tool===id}
+          data-tip={label+'  ·  '+key} onClick={()=>activate(id)}>
+          <Icon size={20} strokeWidth={1.85} fill={tool===id && id==='select' ? accent : 'none'}/>
+        </button>)}
+    </div>
+
+    {active.length>0 && !editing && (canEdit || canComment) && <div className="mc-actions mc-float" role="toolbar" aria-label="Object actions">
+      {canEdit && <>
+        {actionColors.map(color=><button className="mc-swatch" key={color} aria-label={'Set color '+color}
+          onClick={()=>style(selected,{color})}><span style={{backgroundColor:color}} className={fill(first)===color?'mc-chosen':''}/></button>)}
+        <i/>
+        {single && single.type!=='connector' && <>
+          <button title="Edit text (Enter)" aria-label="Edit text" onClick={()=>beginEdit(single)}><Pencil size={16}/></button>
+          <select value={fontSize(single)} aria-label="Font size" onChange={e=>style(selected,{fontSize:Number(e.target.value)})}>
+            {[12,14,17,20,24,32,40,56].map(n=><option key={n}>{n}</option>)}
+          </select>
+        </>}
+        <button title="Duplicate (Ctrl+D)" aria-label="Duplicate" onClick={()=>{copy();paste()}}><Copy/></button>
+        <button title="Delete" aria-label="Delete" onClick={remove}><Trash2/></button>
+      </>}
+      {single && canComment && <button title="Comment on object" aria-label="Comment on object" onClick={()=>onComment(single.id)}><MessageCircle/></button>}
+    </div>}
+
+    {canEdit && <div className="mc-history mc-float">
+      <button title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!history.status.undo} onClick={undo}><Undo2/></button>
+      <button title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled={!history.status.redo} onClick={redo}><Redo2/></button>
+    </div>}
+    <div className="mc-zoom mc-float">
+      <button title="Zoom out" aria-label="Zoom out" onClick={()=>zoomTo(z/1.2)}><Minus/></button>
+      <button title="Reset zoom" aria-label="Reset zoom" onClick={()=>zoomTo(1)}>{Math.round(z*100)}%</button>
+      <button title="Zoom in" aria-label="Zoom in" onClick={()=>zoomTo(z*1.2)}><Plus/></button>
+      <i/>
+      <button title="Fit to content (0)" aria-label="Fit to content" onClick={()=>fit()}><Maximize/></button>
+    </div>
+    {tool==='comment' ? <div className="mc-tip">Select an object to comment</div> :
+      hint && !items.size && !ghosts.length && canEdit && <div className="mc-tip">Press <kbd>N</kbd> to add your first sticky note</div>}
+  </div>
+})
+export default Canvas

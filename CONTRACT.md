@@ -1,4 +1,31 @@
-SHARED CONTRACT v1. Please follow exactly, notify root if changes needed. All ids strings (UUID preferred), dates ISO. JSON camel? use snake_case except canvas. All internal HTTP requests X-Internal-Secret. 
-Y.Doc.getMap('objects') maps id to Y.Map fields id type x y w h text(Y.Text) color(string hex) frameId? from? to? (connector object ids), x/y start, x+w/y+h end for loose connectors. Awareness user {id,name,color}, cursor {x,y}. Yjs client local origin null (plus undo manager). 
-FastAPI internal GET /internal/boards/{id}/access Authorization Bearer -> {role,user:{id,name}}. Node recheck periodically. 
-Node internal /internal/boards/{id} prefix. FastAPI proxy from /api/boards/{id} with role enforcement. GET /objects POST /objects PATCH /objects/{objectId} rubric exact. GET /state -> {generation:number} initially 1. GET /versions -> {versions:[{id,name,created_at}]} POST /versions {name} ->{id}, GET /versions/{vid} ->{objects:[...]}, POST /versions/{vid}/restore -> {generation}. POST /ai {job_id,generation,create:[object...],update:[{id,x,y,...}]} -> {operation_id} idempotent. POST /ai/undo {operation_id} -> {ok:true} . GET /ai -> {operations:[{operation_id,undone:boolean}]} to allow others undo. Node WS /ws/{id}?token=...&generation=1 y-websocket. Close codes 4403 forbidden 4409 stale generation. API proxy /state /versions GET for all, restore owner, save editor/owner, /ai GET + POST /ai/undo editor/owner; POST /ai internal only from worker. API defines remaining API contract in api/CONTRACT.md asap and tell root.
+# Service contracts
+
+Object IDs and user IDs are strings. Dates are ISO timestamps. Public clients use the HTTP API and the WebSocket endpoint. Private service requests include X-Internal-Secret. Never forward arbitrary client paths or this header through the public gateway.
+
+## Board document
+
+Y.Doc.getMap("objects") maps IDs to nested Y.Map entries. Required keys are id, type, x, y, w, h and text. The client models text as Y.Text. Additional values include color, fontSize, frameId and the connector endpoint IDs from and to. Loose connectors run from (x,y) to (x+w,y+h). Awareness carries a user identity, color and cursor coordinates. The realtime service supplies verified names and user IDs.
+
+## Services
+
+FastAPI answers GET /internal/boards/{id}/access using a bearer token and the service secret. The response includes role and user identity.
+
+Node exposes the following under /internal/boards/{id}. FastAPI forwards authorized operations from /api/boards/{id}. The worker uses the private mutation endpoint directly.
+
+| Request | Contract |
+|---|---|
+| GET /objects | Current objects array under objects |
+| POST /objects | Create a native object and return id |
+| PATCH /objects/{id} | Apply supplied fields |
+| GET /state | Current generation starting at 1 |
+| GET /versions | Versions with id, name and created_at |
+| POST /versions | Save a named checkpoint |
+| GET /versions/{id} | Read a checkpoint for preview |
+| POST /versions/{id}/restore | Restore a checkpoint as a new generation |
+| POST /ai | Worker only. Supply job_id, generation, create and update. Returns operation_id |
+| GET /ai | Shared operations with operation_id and undone |
+| POST /ai/undo | Reverse an operation by operation_id |
+
+WebSocket /ws/{id} takes token and generation in its query. Close code 4403 signals a permission issue. Code 4409 requires reopening the active generation. Disable cross-tab broadcast in the client to keep board generations and user identities isolated.
+
+See [HTTP contracts](api/CONTRACT.md) and [realtime notes](realtime/README.md).

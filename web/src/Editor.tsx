@@ -1,0 +1,420 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import * as Y from "yjs";
+import { WebsocketProvider } from "y-websocket";
+import { IndexeddbPersistence } from "y-indexeddb";
+import {
+  ChevronDown,
+  History,
+  MessageSquare,
+  Mic,
+  Sparkles,
+  Users,
+  X,
+  WifiOff,
+  CloudCheck,
+} from "lucide-react";
+import Canvas, { type CanvasHandle } from "./canvas";
+import {
+  api,
+  ApiError,
+  Avatar,
+  ErrorBox,
+  Logo,
+  Modal,
+  report,
+  token,
+  useData,
+  type User,
+  type Board,
+} from "./core";
+import { Inbox } from "./Dashboard";
+import { Discussion, Sharing, Versions, Facilitator, Recorder } from "./Panels";
+import type { Comment } from "./Panels";
+
+type Meta = { board: Board; generation: number };
+type Props = { id: string; user: User };
+export default function Editor({ id, user }: Props) {
+  const [meta, set] = useState<Meta>();
+  const [error, fail] = useState<unknown>();
+  const key = "mirro:board:" + user.id + ":" + id;
+  useEffect(() => {
+    let closed = false;
+    async function load() {
+      try {
+        const [board, { generation }] = await Promise.all([
+          api<Board>("/boards/" + id),
+          api<{ generation: number }>("/boards/" + id + "/state"),
+        ]);
+        const old = localStorage.getItem(key);
+        if (old && JSON.parse(old).generation !== generation)
+          localStorage.setItem(
+            key + ":previous",
+            String(JSON.parse(old).generation),
+          );
+        localStorage.setItem(key, JSON.stringify({ board, generation }));
+        if (!closed) set({ board, generation });
+      } catch (e) {
+        if (closed) return;
+        const local = localStorage.getItem(key);
+        if (local && !(e instanceof ApiError)) set(JSON.parse(local));
+        else fail(e);
+      }
+    }
+    load();
+    return () => {
+      closed = true;
+    };
+  }, [id, key]);
+  if (!meta)
+    return (
+      <div className="center">
+        {error ? (
+          <>
+            <ErrorBox error={error} />
+            <a href="/">Back to boards</a>
+          </>
+        ) : (
+          "Opening board…"
+        )}
+      </div>
+    );
+  return <Room {...meta} user={user} cacheKey={key} />;
+}
+function Room({
+  user,
+  board,
+  generation,
+  cacheKey,
+}: Meta & { user: User; cacheKey: string }) {
+  const prefix = "/boards/" + board.id;
+  const handle = useRef<CanvasHandle>(null);
+  const canEdit = ["owner", "editor"].includes(board.role);
+  const canComment = board.role !== "viewer";
+  const [name, rename] = useState(board.name);
+  const [online, setOnline] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [thread, setThread] = useState(
+    new URLSearchParams(location.search).get("thread") || "",
+  );
+  const [panel, open] = useState(thread ? "Comments" : "");
+  const [selected, select] = useState<string[]>([]);
+  const [menu, toggle] = useState(false);
+  const [people, setPeople] = useState<(User & { color: string })[]>([]);
+  const [rec, setRec] = useState(false);
+  const [old, dismiss] = useState(localStorage.getItem(cacheKey + ":previous"));
+  const [session, setSession] = useState<{
+    doc: Y.Doc;
+    provider: WebsocketProvider;
+  }>();
+  const { data } = useData<{ comments: Comment[] }>(prefix + "/comments", 2600);
+  const counts = useMemo(() => {
+    const result: Record<string, number> = {};
+    for (const c of data?.comments || [])
+      result[c.object_id] = (result[c.object_id] || 0) + 1;
+    return result;
+  }, [data]);
+  useEffect(() => {
+    const doc = new Y.Doc();
+    const store = new IndexeddbPersistence(cacheKey + ":" + generation, doc);
+    const wsUrl =
+      location.origin.replace(/^http/, "ws") +
+      (import.meta.env.DEV && location.search.includes("replica=2")
+        ? "/ws2"
+        : "/ws");
+    const provider = new WebsocketProvider(wsUrl, board.id, doc, {
+      params: { generation: String(generation), token: token() },
+      disableBc: true,
+      connect: false,
+      maxBackoffTime: 3500,
+    });
+    let closed = false;
+    const color = ["#694de7", "#21847b", "#cb476e", "#3371d9", "#c36620"][
+      doc.clientID % 5
+    ];
+    provider.awareness.setLocalStateField("user", {
+      id: user.id,
+      name: user.name,
+      color,
+    });
+    function presence() {
+      setPeople(
+        [...provider.awareness.getStates().values()]
+          .map((s) => s.user)
+          .filter((u) => u && typeof u.name === "string"),
+      );
+    }
+    provider.awareness.on("change", presence);
+    presence();
+    provider.on("sync", (synced) => {
+      setOnline(synced);
+      if (synced) setReady(true);
+    });
+    provider.on("status", ({ status }) => {
+      if (status !== "connected") setOnline(false);
+    });
+    provider.on("connection-close", (event) => {
+      if (!closed && event && [4409, 4403, 4401].includes(event.code)) {
+        provider.shouldConnect = false;
+        if (event.code === 4401) location.replace("/");
+        else location.reload();
+      }
+    });
+    function reconnect() {
+      provider.disconnect();
+      provider.connect();
+    }
+    function offline() {
+      provider.disconnect();
+      setOnline(false);
+    }
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", reconnect);
+    store.whenSynced.then(() => {
+      if (closed) return;
+      setSession({ doc, provider });
+      if (doc.getMap("objects").size || !navigator.onLine) setReady(true);
+      provider.connect();
+    });
+    const timeout = setTimeout(() => {
+      if (!closed) setReady(true);
+    }, 4500);
+    return () => {
+      closed = true;
+      clearTimeout(timeout);
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", reconnect);
+      provider.destroy();
+      store.destroy();
+      doc.destroy();
+    };
+  }, [cacheKey, generation, board.id, user.id, user.name]);
+  useEffect(() => {
+    if (!ready || !session) return;
+    const key = "template:" + board.id;
+    const preset = sessionStorage.getItem(key);
+    const timer = setTimeout(() => {
+      if (
+        online &&
+        canEdit &&
+        (preset === "retro" || preset === "journey") &&
+        handle.current
+      ) {
+        sessionStorage.removeItem(key);
+        handle.current.template(preset);
+      }
+      if (thread) handle.current?.focus(thread);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [ready, session, online, thread, board.id, canEdit]);
+  async function recover() {
+    const doc = new Y.Doc(),
+      store = new IndexeddbPersistence(cacheKey + ":" + old, doc);
+    await store.whenSynced;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(
+      new Blob([JSON.stringify(doc.getMap("objects").toJSON())], {
+        type: "application/json",
+      }),
+    );
+    a.download = "mirro-before-restore.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    await store.destroy();
+    doc.destroy();
+  }
+  function showComments(id: string) {
+    setThread(id);
+    open("Comments");
+    if (id) handle.current?.focus(id);
+  }
+  const side = panel && panel !== "Share";
+  if (!session || !ready) return <div className="center">Syncing board…</div>;
+  return (
+    <main className="editor">
+      <header className="top">
+        <Logo />
+        <input
+          className="title"
+          aria-label="Board name"
+          value={name}
+          readOnly={!canEdit}
+          onChange={(e) => rename(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
+          onBlur={() => {
+            if (name !== board.name && canEdit)
+              api(prefix, { name }, "PATCH").catch(report);
+          }}
+        />
+        <button aria-label="Board menu" onClick={() => toggle(!menu)}>
+          <ChevronDown />
+        </button>
+        {menu && (
+          <>
+            <div className="catch" onClick={() => toggle(false)} />
+            <div className="drop" onClick={() => toggle(false)}>
+              <a href="/">All boards</a>
+              <button onClick={() => open("History")}>
+                <History />
+                Version history
+              </button>
+              {canEdit && (
+                <>
+                  <button onClick={() => handle.current?.template("retro")}>
+                    Add retrospective
+                  </button>
+                  <button onClick={() => handle.current?.template("journey")}>
+                    Add user journey
+                  </button>
+                </>
+              )}
+              {(["png", "svg", "pdf"] as const).map((f) => (
+                <button key={f} onClick={() => handle.current?.exportAs(f)}>
+                  Export {f.toUpperCase()}
+                </button>
+              ))}
+              {board.role === "owner" && (
+                <button
+                  className="danger"
+                  onClick={() => {
+                    if (confirm("Delete this board and its content?"))
+                      api(prefix, undefined, "DELETE")
+                        .then(() => location.assign("/"))
+                        .catch(report);
+                  }}
+                >
+                  Delete board
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        <span
+          className={"status " + (online ? "" : "offline")}
+          title={online ? "Connected" : "Offline · Changes stay on this device"}
+        >
+          {online ? <CloudCheck /> : <WifiOff />}
+          {!online && "Offline"}
+        </span>
+        {!canEdit && <small>{board.role}</small>}
+        <div className="push row people">
+          {people.slice(0, 5).map((p, i) => (
+            <Avatar key={i} name={p.name} color={p.color} />
+          ))}
+          {people.length > 5 && "+" + (people.length - 5)}
+        </div>
+        <Inbox />
+        <button
+          title="Comments"
+          aria-label="Comments"
+          className={panel === "Comments" ? "active" : ""}
+          onClick={() =>
+            panel === "Comments" ? open("") : showComments(selected[0] || "")
+          }
+        >
+          <MessageSquare />
+        </button>
+        {canEdit && (
+          <>
+            <button
+              title="Voice to sticky"
+              aria-label="Voice to sticky"
+              onClick={() => setRec(true)}
+            >
+              <Mic />
+            </button>
+            <button
+              className="aiBtn"
+              title="AI facilitator"
+              onClick={() => open(panel === "Facilitator" ? "" : "Facilitator")}
+            >
+              <Sparkles />
+              <span>Facilitator</span>
+            </button>
+          </>
+        )}
+        <button className="primary" onClick={() => open("Share")}>
+          <Users />
+          <span>Share</span>
+        </button>
+      </header>
+      {old && (
+        <div className="recovery row">
+          Board restored. Earlier local edits are kept separately.
+          <button onClick={recover}>Download previous copy</button>
+          <button
+            onClick={() => {
+              dismiss(null);
+              localStorage.removeItem(cacheKey + ":previous");
+            }}
+          >
+            <X />
+          </button>
+        </div>
+      )}
+      <div className="boardbody">
+        <div className="stage">
+          <Canvas
+            ref={handle}
+            doc={session.doc}
+            awareness={session.provider.awareness}
+            canEdit={canEdit}
+            canComment={canComment}
+            onSelect={select}
+            onComment={showComments}
+            comments={counts}
+          />
+        </div>
+        {side && (
+          <aside className="panel">
+            <header>
+              <h2>{panel}</h2>
+              <button aria-label="Close" onClick={() => open("")}>
+                <X />
+              </button>
+            </header>
+            {panel === "Comments" && (
+              <Discussion
+                prefix={prefix}
+                comments={data?.comments || []}
+                canComment={canComment}
+                thread={thread}
+                change={showComments}
+                selected={selected[0]}
+                pick={() => {
+                  open("");
+                  handle.current?.commentMode();
+                }}
+              />
+            )}
+            {panel === "History" && (
+              <Versions prefix={prefix} role={board.role} />
+            )}
+            {panel === "Facilitator" && (
+              <Facilitator
+                prefix={prefix}
+                selected={selected}
+                doc={session.doc}
+                fit={() => handle.current?.fit()}
+                comments={() => showComments("")}
+              />
+            )}
+          </aside>
+        )}
+      </div>
+      {panel === "Share" && (
+        <Modal title="Share board" close={() => open("")}>
+          <Sharing prefix={prefix} owner={board.role === "owner"} />
+        </Modal>
+      )}
+      {rec && (
+        <Recorder
+          prefix={prefix}
+          insert={(text) => handle.current?.sticky(text)}
+          close={() => setRec(false)}
+        />
+      )}
+    </main>
+  );
+}

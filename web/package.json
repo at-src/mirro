@@ -1,0 +1,34 @@
+{
+  "name": "mirro-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5",
+    "@tanstack/react-query": "^5",
+    "jspdf": "^4",
+    "konva": "^10",
+    "lucide-react": "^0.545",
+    "react": "^19.2",
+    "react-dom": "^19.2",
+    "react-konva": "^19.2",
+    "y-indexeddb": "^9",
+    "y-protocols": "^1",
+    "y-websocket": "^2.1",
+    "yjs": "^13.6"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56",
+    "@types/node": "^22",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5",
+    "prettier": "^3.10.3",
+    "typescript": "~5.9",
+    "vite": "^7"
+  }
+}

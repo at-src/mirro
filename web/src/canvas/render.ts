@@ -1,0 +1,183 @@
+import { bounds, colors, end, extent, line, ordered, overlaps } from './model'
+import type { Box, Camera, Item, Items, Point } from './model'
+
+const ink = '#282633'
+export const accent = '#6545ed'
+export const font = '"Inter Variable", Inter, Arial, sans-serif'
+export const fontSize = (r: Item) => r.fontSize || (r.type === 'text' ? 24 : r.type === 'frame' || r.type === 'connector' ? 14 : 17)
+export const fill = (r: Item) => /^#[a-f0-9]{3,8}$/i.test(r.color || '') ? r.color! : colors[r.type]
+
+const measure = document.createElement('canvas').getContext('2d')!
+const labels = new WeakMap<Item, string[]>()
+function wrap(r: Item) {
+  const cached = labels.get(r)
+  if (cached) return cached
+  const size = fontSize(r)
+  const lines: string[] = []
+  const w = Math.max(size, r.w * (r.type === 'ellipse' ? .72 : 1) - (r.type === 'text' ? 4 : 24))
+  const n = r.type === 'frame' || r.type === 'connector' ? 1 : Math.max(1, Math.floor(r.h/(size*1.3)))
+  measure.font = '500 ' + size + 'px ' + font
+  for (const p of r.text.split('\n')) {
+    let s = ''
+    for (const word of p.split(/(\s+)/)) {
+      if (s && measure.measureText(s+word).width > w) {
+        lines.push(s.trimEnd())
+        s = ''
+      }
+      if (lines.length >= n) break
+      if (measure.measureText(word).width > w) {
+        for (const char of word) {
+          if (s && measure.measureText(s+char).width > w) {
+            lines.push(s)
+            s = ''
+          }
+          if (lines.length >= n) break
+          s += char
+        }
+      } else if (s || word.trim()) s += word
+    }
+    lines.push(s)
+    if (lines.length > n) break
+  }
+  if (lines.length > n) {
+    lines.length = n
+    lines[n-1] = lines[n-1].slice(0,-1) + '…'
+  }
+  labels.set(r,lines)
+  return lines
+}
+
+// Use identical vector geometry in Konva, SVG, PNG and PDF.
+type Painter = {
+  path: (d:string, color:string, stroke?:string, width?:number) => void
+  text: (text:string, at:Point, size:number, color:string, left:boolean) => void
+}
+
+function rect({x,y,w,h}:Box, radius:number) {
+  const r = Math.max(0,Math.min(radius,w/2,h/2))
+  return 'M'+(x+r)+' '+y+'h'+(w-2*r)+'q'+r+' 0 '+r+' '+r+'v'+(h-2*r)+'q0 '+r+' '+(-r)+' '+r+'h'+(2*r-w)+'q'+(-r)+' 0 '+(-r)+' '+(-r)+'v'+(2*r-h)+'q0 '+(-r)+' '+r+' '+(-r)+'Z'
+}
+
+function paint(out: Painter, r: Item, items:Items, showText:boolean, zoom:number) {
+  const { x,y,w,h,type } = r
+  const color = fill(r)
+  let at = {x:x+w/2, y:y+h/2}
+  if (type === 'connector') {
+    const [a,b] = line(r,items)
+    const angle = Math.atan2(b.y-a.y,b.x-a.x)
+    const tip = (ang:number) => (b.x - 13*Math.cos(ang))+' '+(b.y - 13*Math.sin(ang))
+    out.path('M'+a.x+' '+a.y+'L'+b.x+' '+b.y+'M'+tip(angle-.48)+'L'+b.x+' '+b.y+'L'+tip(angle+.48),'none',color,2)
+    at = {x:(a.x+b.x)/2,y:(a.y+b.y)/2-12}
+  } else if (type === 'ellipse') {
+    const arc = 'a'+w/2+' '+h/2+' 0 1 0 '
+    out.path('M'+x+' '+at.y+arc+w+' 0'+arc+(-w)+' 0Z',color,'#56526a',1.5)
+  } else if (type === 'frame') {
+    out.path(rect(r,6),color+'75','#aaa7b9',1)
+    at = {x:x+1,y:y-13}
+  } else if (type === 'sticky') {
+    if (zoom > .28) out.path(rect({...r,y:y+3},4),'#342d2817')
+    out.path(rect(r,4),color,'#0000000d',1)
+  } else if (type === 'rect') {
+    out.path(rect(r,9),color,'#56526a',1.5)
+  } else at.x = x+2
+  if (!r.text || !showText || zoom * fontSize(r) < 3) return
+  const lines = wrap(r)
+  lines.forEach((s,i) => out.text(s,{x:at.x,y:at.y+(i-(lines.length-1)/2)*fontSize(r)*1.3},
+    fontSize(r),type === 'text' ? color : ink, type === 'text' || type === 'frame'))
+}
+
+function canvasPainter(ctx:CanvasRenderingContext2D): Painter {
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.textBaseline = 'middle'
+  return {
+    path(d,color,stroke,width=1) {
+      const p = new Path2D(d)
+      if (color !== 'none') {
+        ctx.fillStyle = color
+        ctx.fill(p)
+      }
+      if (stroke) {
+        ctx.lineWidth = width
+        ctx.strokeStyle = stroke
+        ctx.stroke(p)
+      }
+    },
+    text(s,p,size,color,left) {
+      ctx.fillStyle = color
+      ctx.textAlign = left ? 'left' : 'center'
+      ctx.font = '500 '+size+'px '+font
+      ctx.fillText(s,p.x,p.y)
+    },
+  }
+}
+
+export function render(ctx:CanvasRenderingContext2D, cam:Camera, size:Point, list:Item[], items:Items, editing?:string) {
+  const {x,y,zoom} = cam
+  const viewport = { x: (-x - 48)/zoom, y: (-y - 48)/zoom, w: (size.x+96)/zoom, h: (size.y+96)/zoom }
+  ctx.save()
+  ctx.translate(x,y)
+  ctx.scale(zoom,zoom)
+  const painter = canvasPainter(ctx)
+  for (const r of list) {
+    if (overlaps(viewport,bounds(r,items))) paint(painter,r,items,r.id !== editing,zoom)
+  }
+  ctx.restore()
+}
+
+export function handles(r:Item, items:Items): Point[] {
+  if (r.type === 'connector') return line(r,items)
+  const b = end(r)
+  return [r, {x:b.x,y:r.y}, b, {x:r.x,y:b.y}]
+}
+
+export type Format = 'png'|'pdf'|'svg'
+function download(name:string, blob:Blob) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = 'Mirro.' + name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000)
+}
+function escapeXML(s:string) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
+}
+export async function exportBoard(items:Items, format:Format) {
+  const list = ordered(items)
+  const b = list.length ? extent(list,items) : {x:0,y:0,w:1024,h:768}
+  const w = b.w+96, h = b.h+96, x = 48-b.x, y = 48-b.y
+  if (format === 'svg') {
+    let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'"><rect width="100%" height="100%" fill="white"/><g transform="translate('+x+' '+y+')" stroke-linecap="round" stroke-linejoin="round">'
+    const out:Painter = {
+      path(d,color,stroke='none',width=1) {
+        svg += '<path d="'+d+'" fill="'+color+'" stroke="'+stroke+'" stroke-width="'+width+'"/>'
+      },
+      text(s,p,size,color,left) {
+        svg += '<text x="'+p.x+'" y="'+p.y+'" text-anchor="'+(left?'start':'middle')+'" dominant-baseline="middle" font-weight="500" font-size="'+size+'" fill="'+color+'" font-family="Inter, Arial, sans-serif">'+escapeXML(s)+'</text>'
+      },
+    }
+    for (const r of list) paint(out,r,items,true,1)
+    download(format, new Blob([svg+'</g></svg>'],{type:'image/svg+xml'}))
+    return
+  }
+  const image = document.createElement('canvas')
+  // Keep very large whiteboards within a conservative raster allocation.
+  const ratio = Math.min(2,8192/w,8192/h,Math.sqrt(24_000_000/(w*h)))
+  image.width = Math.max(1,Math.ceil(w*ratio))
+  image.height = Math.max(1,Math.ceil(h*ratio))
+  const ctx = image.getContext('2d')!
+  ctx.fillStyle = 'white'
+  ctx.fillRect(0,0,image.width,image.height)
+  ctx.scale(ratio,ratio)
+  ctx.translate(x,y)
+  const out = canvasPainter(ctx)
+  for (const r of list) paint(out,r,items,true,1)
+  if (format === 'png') {
+    image.toBlob(blob => { if (blob) download(format,blob) }, 'image/png')
+  } else {
+    const {jsPDF} = await import('jspdf')
+    const pdf = new jsPDF({unit:'pt',orientation:w>h?'landscape':'portrait',format:[image.width,image.height]})
+    pdf.addImage(image.toDataURL('image/jpeg',.95),'JPEG',0,0,image.width,image.height)
+    pdf.save('Mirro.pdf')
+  }
+}
