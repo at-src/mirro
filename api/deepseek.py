@@ -2,13 +2,13 @@
 import json
 import os
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import httpx
 import sqlalchemy as sa
 from pydantic import BaseModel, Field
 
-from db import engine, usage, uuid
+from db import engine, jobs, usage, uuid
 
 BASE = "https://api.deepseek.com"
 MODEL = "deepseek-flash"
@@ -17,6 +17,7 @@ DOLLAR = 1_000_000_000
 RESERVE = Decimal("0.80")
 MAX_SPEND = Decimal("0.30")
 MAX_INPUT_BYTES = 240_000
+MAX_OUTPUT_BYTES = 64_000
 
 
 class Problem(ValueError):
@@ -45,27 +46,47 @@ async def balance(client):
     response = await client.get("/user/balance")
     if response.status_code != 200:
         raise Problem("Unable to confirm the DeepSeek balance. Check billing and credentials.")
-    data = response.json()
-    for item in data.get("balance_infos", []):
-        if item.get("currency") == "USD" and data.get("is_available"):
-            return Decimal(item["total_balance"])
+    try:
+        data = response.json()
+        for item in data.get("balance_infos", []):
+            if item.get("currency") == "USD" and data.get("is_available") is True:
+                available = Decimal(str(item["total_balance"]))
+                if available.is_finite() and available >= 0:
+                    return available
+    except (ValueError, InvalidOperation, KeyError, TypeError, AttributeError):
+        pass
     raise Problem("DeepSeek USD balance unavailable.")
 
 
-async def reserve(job_id, kind, ceiling, available):
-    cap = min(MAX_SPEND, Decimal(os.getenv("DEEPSEEK_BUDGET_USD", "0.30")))
-    if not cap.is_finite() or cap <= 0:
+async def reserve(job_id, kind, ceiling, available, settled_before=None):
+    try:
+        budget = Decimal(os.getenv("DEEPSEEK_BUDGET_USD", "0.30"))
+    except InvalidOperation:
+        raise Problem("Invalid inference budget.") from None
+    if not budget.is_finite() or budget <= 0 or ceiling <= 0:
         raise Problem("Inference budget disabled.")
+    cap = min(MAX_SPEND, budget)
     async with engine.begin() as conn:
         # One lock per database, shared across workers and retry attempts.
         await conn.execute(sa.text("SELECT pg_advisory_xact_lock(56007126)"))
+        # A timeout cannot prove the provider did not charge us. Only an
+        # explicit rate-limit rejection can be resubmitted, once.
+        prior = (await conn.execute(sa.select(usage.c.http_status).where(
+            usage.c.job_id == job_id
+        ).limit(2))).scalars().all()
+        if prior and prior != [429]:
+            raise Problem("This job already reserved a provider call. No duplicate request was sent.")
         spent, pending = (await conn.execute(sa.select(
             sa.func.sum(sa.func.coalesce(usage.c.peak_nusd, usage.c.reserved_nusd)),
             sa.func.sum(usage.c.reserved_nusd).filter(usage.c.peak_nusd.is_(None)),
         ))).one()
         if (spent or 0) + ceiling > cap * DOLLAR:
             raise Problem("Mirro's aggregate DeepSeek budget has been reached.")
-        if (available - RESERVE) * DOLLAR < (pending or 0) + ceiling:
+        # Settlements during the balance request may already have left the
+        # pending set but not yet have been reflected in the returned balance.
+        settled = (spent or 0) - (pending or 0)
+        concurrent = max(0, settled - settled_before) if settled_before is not None else 0
+        if (available - RESERVE) * DOLLAR < (pending or 0) + concurrent + ceiling:
             raise Problem("This request would use the reserved DeepSeek balance.")
         rid = uuid()
         await conn.execute(usage.insert().values(
@@ -74,7 +95,7 @@ async def reserve(job_id, kind, ceiling, available):
         return rid
 
 
-async def record(rid, result, status, when):
+async def record(rid, result, status, when, content=None):
     values = {"http_status": status}
     if result:
         tokens = Tokens.model_validate(result)
@@ -85,7 +106,15 @@ async def record(rid, result, status, when):
                       estimate_nusd=estimate(peak, when))
     # Missing usage, lost connection or crash keeps the whole reservation charged.
     async with engine.begin() as conn:
-        await conn.execute(usage.update().where(usage.c.id == rid).values(**values))
+        job_id = await conn.scalar(usage.update().where(
+            usage.c.id == rid, usage.c.peak_nusd.is_(None)
+        ).values(**values).returning(usage.c.job_id))
+        if job_id and content is not None:
+            # Preserve completed inference across a process exit between
+            # billing and mutation preparation. Never cache the provider envelope.
+            await conn.execute(jobs.update().where(
+                jobs.c.id == job_id, jobs.c.status == "generating"
+            ).values(request=jobs.c.request.concat({"provider_output": content})))
 
 
 async def complete(job_id, kind, messages):
@@ -102,20 +131,34 @@ async def complete(job_id, kind, messages):
                 response_format={"type":"json_object"}, max_tokens=limit, stream=False)
     async with httpx.AsyncClient(base_url=BASE, timeout=55, trust_env=False,
                                  headers={"Authorization": f"Bearer {key}"}) as client:
+        async with engine.connect() as conn:
+            settled = await conn.scalar(sa.select(sa.func.sum(usage.c.peak_nusd))) or 0
         available = await balance(client)
-        rid = await reserve(job_id, kind, ceiling, available)
+        rid = await reserve(job_id, kind, ceiling, available, settled)
         when = datetime.now(timezone.utc)
-        response = await client.post("/chat/completions", json=body)
+        try:
+            response = await client.post("/chat/completions", json=body)
+        except httpx.HTTPError:
+            raise Problem("Could not confirm the model response. The call will not be repeated.") from None
         status = response.status_code
-        data = response.json() if status == 200 else {}
-        await record(rid, data.get("usage"), status, when)
-        if 400 <= status < 500 and status not in (408, 429):
-            raise Problem(f"DeepSeek rejected this request (HTTP {status}).")
-        response.raise_for_status()
-        choice = data["choices"][0]
-        if choice.get("finish_reason") == "length":
+        if status != 200:
+            await record(rid, None, status, when)
+            if status == 429:
+                response.raise_for_status()
+            raise Problem(f"DeepSeek returned HTTP {status}. The call will not be repeated.")
+        try:
+            data = response.json()
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+        except (ValueError, IndexError, TypeError, KeyError):
+            await record(rid, None, status, when)
+            raise Problem("The model returned an invalid response.") from None
+        if (choice.get("finish_reason") == "length" or not isinstance(content, str)
+                or len(content.encode()) > MAX_OUTPUT_BYTES or "\x00" in content):
+            await record(rid, data.get("usage"), status, when)
             raise Problem("Output exceeded its token limit. Ask for a smaller result.")
-        return choice["message"]["content"]
+        await record(rid, data.get("usage"), status, when, content)
+        return content
 
 
 async def report():

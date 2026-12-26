@@ -4,7 +4,7 @@ import math
 import textwrap
 
 from deepseek import Problem, complete
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from db import uuid
 
@@ -77,7 +77,9 @@ def select_inputs(request, objects):
             raise Problem("Select at most 100 notes at a time")
     if not objects:
         raise Problem("Add content to your board first")
-    return objects
+    # Map insertion order can vary across Yjs replicas. Keep model indices and
+    # input fingerprints stable after a worker restart or replica change.
+    return sorted(objects, key=lambda obj: obj["id"])
 
 
 def indexed(objects):
@@ -110,8 +112,13 @@ async def generate(request, objects):
             "board": indexed(objects),
         }, ensure_ascii=False, separators=(",", ":"))},
     ]
-    content = await complete(request["job_id"], kind, messages)
-    return model.model_validate_json(content, strict=True)
+    content = request.get("provider_output")
+    if content is None:
+        content = await complete(request["job_id"], kind, messages)
+    try:
+        return model.model_validate_json(content, strict=True)
+    except ValidationError:
+        raise Problem("The model returned invalid structured content. Try again.") from None
 
 
 def shape(kind, x, y, w, h, text="", **extra):

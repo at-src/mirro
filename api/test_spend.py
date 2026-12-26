@@ -70,10 +70,57 @@ def test_rate_limit(monkeypatch):
         with pytest.raises(HTTPException) as caught:
             await facilitation.quota(user)
         assert caught.value.status_code == 429
-        for _ in range(27):
+        # Per-user rejections must not drain everyone else's allowance.
+        for _ in range(28):
             await facilitation.quota(uuid())
         with pytest.raises(HTTPException) as global_limit:
             await facilitation.quota(uuid())
         assert global_limit.value.status_code == 429
+    with TestClient(app) as client:
+        client.portal.call(check)
+
+
+def test_duplicate_billing_and_stale_balance(monkeypatch):
+    if not os.getenv("DATABASE_URL", "").endswith("_test"):
+        pytest.skip("requires isolated test database")
+    monkeypatch.setenv("JWT_SECRET", "a"*32)
+    monkeypatch.setenv("INTERNAL_SECRET", "test-internal")
+    ledger = usage.to_metadata(sa.MetaData(), name="spend_test_"+uuid().replace("-",""))
+    monkeypatch.setattr(deepseek,"usage",ledger)
+    monkeypatch.setenv("DEEPSEEK_BUDGET_USD","0.30")
+    now = datetime.now(timezone.utc)
+    async def check():
+        async with engine.begin() as conn:
+            await conn.run_sync(ledger.create)
+        try:
+            async def reserve(job_id):
+                return await deepseek.reserve(job_id,"summary",1_000_000,Decimal("1.30"))
+            job_id = uuid()
+            attempts = await asyncio.gather(reserve(job_id),reserve(job_id),return_exceptions=True)
+            ids = [value for value in attempts if isinstance(value,str)]
+            assert len(ids)==1
+            assert sum(isinstance(value,deepseek.Problem) for value in attempts)==1
+            # Neither an interrupted call nor an explicit rejection with ambiguous
+            # usage can become a second charge for the same logical job.
+            with pytest.raises(deepseek.Problem,match="duplicate"):
+                await reserve(job_id)
+            await deepseek.record(ids[0],{"prompt_tokens":100,"completion_tokens":20},200,now)
+            await deepseek.record(ids[0],{"prompt_tokens":0,"completion_tokens":0},200,now)
+            async with engine.connect() as conn:
+                assert await conn.scalar(sa.select(ledger.c.peak_nusd))==54_000
+            with pytest.raises(deepseek.Problem,match="reserved"):
+                await deepseek.reserve(uuid(),"summary",1_000_000,Decimal("0.801"),settled_before=0)
+            rejected = uuid()
+            await deepseek.record(await reserve(rejected),None,429,now)
+            assert await reserve(rejected)
+            with pytest.raises(deepseek.Problem,match="duplicate"):
+                await reserve(rejected)
+            for value in ("NaN", "Infinity", "-1", "0", "invalid"):
+                monkeypatch.setenv("DEEPSEEK_BUDGET_USD",value)
+                with pytest.raises(deepseek.Problem,match="budget"):
+                    await reserve(uuid())
+        finally:
+            async with engine.begin() as conn:
+                await conn.run_sync(ledger.drop)
     with TestClient(app) as client:
         client.portal.call(check)

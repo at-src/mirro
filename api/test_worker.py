@@ -36,13 +36,14 @@ def test_cluster_requires_unique_coverage():
         mutations(duplicate, [{}, {}], {"x": 0, "y": 0})
 
 
-def test_async_facilitator(monkeypatch):
+def test_async_facilitator(monkeypatch, tmp_path):
     if not (os.getenv("DATABASE_URL", "").endswith("_test") and os.getenv("REDIS_URL")):
         pytest.skip("set test database ending in _test and REDIS_URL")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-no-network")
     monkeypatch.setenv("JWT_SECRET", "a" * 32)
     monkeypatch.setenv("INTERNAL_SECRET", "test-internal")
     monkeypatch.setenv("ENABLE_EVAL", "true")
+    monkeypatch.setattr(worker, "HEARTBEAT", tmp_path / "heartbeat")
     stream = f"mirro:test:{uuid.uuid4()}"
     for module in (worker, facilitation):
         monkeypatch.setattr(module, "STREAM", stream)
@@ -93,6 +94,8 @@ def test_async_facilitator(monkeypatch):
     with TestClient(app) as c:
         c.portal.call(worker.ensure_group)
         session = c.post("/api/eval/session").json()
+        stale = worker.stale
+        monkeypatch.setattr(worker,"stale",lambda n: stale(n) & (worker.jobs.c.board_id == session["board_id"]))
         base = "/api/boards/" + session["board_id"]
         headers = {"Authorization": "Bearer " + session["owner_token"]}
         for kind in ("diagram", "cluster", "summary", "critique"):
