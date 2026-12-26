@@ -3,6 +3,8 @@ __pycache__
 .pytest_cache
 .env*
 *.log
+test_*.py
+pytest.ini
 
 **/deepseek-key.txt
 **/pascalapiforjudging.txt

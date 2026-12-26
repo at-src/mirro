@@ -12,6 +12,18 @@
 	}
 }
 
+http://127.0.0.1:{$HEALTH_PORT:8090} {
+	bind 127.0.0.1
+	handle /health {
+		root * "{$STATIC_ROOT:/srv}"
+		rewrite * /index.html
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}
+
 {$SITE_ADDRESS::80} {
 	bind {$GATEWAY_BIND:0.0.0.0}
 	encode zstd gzip

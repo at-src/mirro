@@ -130,8 +130,11 @@ async function run() {
   const prefix = "/boards/" + board;
   const req = (method, path, token, data, status) =>
     http(method, prefix + path, token, data, status);
-  const list = async () =>
-    sorted((await req("GET", "/objects", viewer)).objects);
+  const list = async () => {
+    const body = await req("GET", "/objects", viewer);
+    assert.deepEqual(Object.keys(body), ["objects"]);
+    return sorted(body.objects);
+  };
   await req("GET", "/objects", undefined, undefined, 401);
   await req("GET", "/objects", "invalid", undefined, 401);
   const item = { type: "sticky", text: "hello", x: 1, y: 2, w: 140, h: 160 };
@@ -162,6 +165,29 @@ async function run() {
   );
   const stranger = await http("POST", "/eval/session");
   await req("GET", "/objects", stranger.owner_token, undefined, 403);
+  for (const token of ["invalid", stranger.owner_token]) {
+    const denied = connect(board, token);
+    await until(() => denied.closeCode === 4403, "socket access denied");
+    assert.equal(denied.objects.size, 0);
+    denied.ws.destroy();
+    denied.doc.destroy();
+    clients.pop();
+  }
+  const active = connect(board, editor);
+  await until(() => active.ws.synced, "editor before downgrade");
+  const member = "/members/" + (await http("GET", "/me", editor)).id;
+  await req("PATCH", member, owner, { role: "viewer" });
+  active.objects.get(id).set("x", 777);
+  await until(
+    () => active.closeCode === 4403,
+    "live downgrade rejected on next write",
+  );
+  assert.equal((await list())[0].x, 1);
+  await req("PATCH", "/objects/" + id, editor, { x: 777 }, 403);
+  active.ws.destroy();
+  active.doc.destroy();
+  clients.pop();
+  await req("PATCH", member, owner, { role: "editor" });
   console.log(
     "PASS exact session response, four roles, HTTP, socket denial and notifications",
   );
@@ -230,6 +256,9 @@ async function run() {
   );
   for (const c of peers.slice(0, 5)) c.ws.disconnect();
   peers.forEach((c, i) => {
+    // All peers write the same scalar. No choice of winner is prescribed,
+    // but each replica must converge on a value from one of these writes.
+    c.objects.get(id).set("y", 1000 + i);
     c.objects.get(id).get("text").insert(0, String(i));
     add(c, "client-" + i, "parallel-" + i);
   });
@@ -244,6 +273,12 @@ async function run() {
   );
   const merged = await list();
   assert.equal(merged.length, 161);
+  const winner = merged.find((o) => o.id === id).y;
+  assert(Number.isInteger(winner) && winner >= 1000 && winner < 1010);
+  await until(
+    () => peers.every((c) => c.objects.get(id).get("y") === winner),
+    "concurrent scalar resolution",
+  );
   assert.equal(
     merged
       .find((o) => o.id === id)
@@ -323,6 +358,10 @@ async function run() {
   const version = await req("POST", "/versions", owner, {
     name: "safe checkpoint",
   });
+  const history = (await req("GET", "/versions", viewer)).versions;
+  assert(history.some((v) => v.name === "Automatic checkpoint"));
+  const preview = await req("GET", "/versions/" + version.id, viewer);
+  assert.deepEqual(sorted(preview.objects), baseline);
   const old = peers[0];
   for (const c of peers) c.closeCode = null;
   old.ws.disconnect();

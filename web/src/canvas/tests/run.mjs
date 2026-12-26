@@ -89,7 +89,9 @@ try {
     await page.keyboard.press('Control+z')
   }
   // A drag preview must not overwrite a concurrent edit to an untouched field.
-  await page.reload()
+  await page.reload({waitUntil:'domcontentloaded',timeout:60000})
+  await page.locator('.mc-root').waitFor()
+  assert.deepEqual(await board(),[], 'Reload must mount a fresh fixture')
   await tool('rect')
   await drag(400,300,600,450)
   const [initial]=await board()

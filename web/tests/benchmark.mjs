@@ -9,6 +9,8 @@ const seed = process.env.SEED_URL || base
 const count = 2000
 const concurrency = 6
 const size = {width:1440,height:900}
+const timed = []
+const errors = []
 
 async function api(path, options={}) {
   const res = await fetch(seed+'/api'+path, options)
@@ -63,7 +65,7 @@ async function trial(){
   const context=await browser.newContext({viewport:size})
   const page=await context.newPage()
   try {
-    page.on('pageerror',e=>console.warn(e.name, e.message.substring(0,140)))
+    page.on('pageerror',e=>errors.push(e.name))
     // Timestamp inside the page. Waiting for Playwright's next visibility poll
     // before starting the frame clock would fold automation latency into paint.
     await page.addInitScript(count=>{
@@ -129,21 +131,29 @@ async function trial(){
     })
     await page.mouse.up()
     console.log({context:'fresh',...loading,...panning})
+    timed.push(loading.afterPaintMs)
     if(process.env.WARM){
       await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>true))
       await page.reload({waitUntil:'commit'})
       await page.waitForFunction(()=>performance.getEntriesByName('mirro:painted').length>0)
       await page.locator('.status[title="Connected"]').waitFor()
-      console.log(await page.evaluate(count=>({
+      const warm=await page.evaluate(count=>({
         context:'warm',
         drawMs:Math.round(performance.getEntriesByName('mirro:rendered:'+count)[0].startTime),
         afterPaintMs:Math.round(performance.getEntriesByName('mirro:painted')[0].startTime),
         browserHeapBytes:performance.memory?.usedJSHeapSize
-      }),count))
+      }),count)
+      console.log(warm)
+      timed.push(warm.afterPaintMs)
     }
   } finally {await context.close()}
 }
 
 try {
   for(let i=0;i<Number(process.env.TRIALS||3);i++)await trial()
+  if(errors.length) throw Error('Page exceptions during benchmark: '+errors.join(', '))
+  if(!timed.length) throw Error('No trials measured')
+  const misses=timed.filter(ms=>ms>=2000)
+  console.log(misses.length?'MISS':'PASS', 'after-paint <2000 ms:', timed.length-misses.length, 'of',timed.length)
+  if(misses.length && process.env.STRICT_LOAD==='1') process.exitCode=1
 } finally {await browser.close()}

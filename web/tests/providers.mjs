@@ -203,6 +203,10 @@ async function scenario(kind) {
     const end = await req("/jobs/" + job.id);
     console.log(kind, [...states].join(", "), end.status, end.error || "");
     assert.equal(end.status, "completed");
+    if (fixture) {
+      assert([...states].some(s => /^(processing|generating|applying) [1-9]\d?$/.test(s)),
+        "No intermediate job progress observed by browser");
+    }
     await expect(a.locator("progress")).toHaveAttribute("value", "100");
     const current = await read();
     await counts(current.length);

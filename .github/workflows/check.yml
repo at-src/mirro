@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - run: docker compose config -q
-      - run: pip install -r api/requirements.txt
+      - run: pip install -r api/requirements.txt && pip check
       - run: npm ci && npm run build
         working-directory: web
       - run: |
@@ -46,7 +46,7 @@ jobs:
           node realtime/dist/main.js &
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4000/health
           cd api
-          MIRRO_TEST_REALTIME=1 python -m pytest -q
+          MIRRO_TEST_REALTIME=1 python -m pytest -q --assert=plain
       - name: Browser tests with local providers disabled
         run: |
           python -m uvicorn main:app --app-dir api &
@@ -55,8 +55,9 @@ jobs:
           npm run preview -- --host 127.0.0.1 &
           export BASE_URL=http://127.0.0.1:4173
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL"
-          node tests/live.mjs
+          SIX_BROWSERS=1 node tests/live.mjs
           node tests/product.mjs
+          node tests/ui-audit.mjs
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -76,6 +77,8 @@ jobs:
         run: |
           docker compose config -q
           docker compose up --build --wait --wait-timeout 180
+          docker compose exec -T api python -c "from importlib.util import find_spec; assert not find_spec('pytest') and not find_spec('test_pipeline')"
+          docker compose exec -T worker python worker.py --health
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/api/health"
           node web/tests/blackbox.mjs
       - name: Verify named volumes survive container recreation

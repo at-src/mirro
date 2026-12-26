@@ -33,7 +33,7 @@ services:
       POSTGRES_DB: mirro
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL","pg_isready -U mirro"]
+      test: ["CMD","pg_isready","-h","127.0.0.1","-U","mirro","-d","mirro"]
       interval: 3s
       retries: 20
   redis:
@@ -80,6 +80,11 @@ services:
   web:
     build: ./web
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:80}
     ports: ["80:80","443:443"]
