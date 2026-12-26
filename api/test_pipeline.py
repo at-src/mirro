@@ -6,8 +6,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
+from db import engine
 import deepseek
 import facilitation
 import worker
@@ -129,3 +131,32 @@ def test_pipeline(server):
             assert server.post(base + "/ai/undo", headers=viewer, json=payload).status_code == 403
             assert server.post(base + "/ai/undo", headers=editor, json=payload).is_success
             assert sorted(objects(), key=lambda o: o["x"]) == before
+
+
+def test_workspace_deletion_clears_realtime_state(server):
+    session = server.post("/api/eval/session").json()
+    board = session["board_id"]
+    base = "/api/boards/" + board
+    owner = {"Authorization": "Bearer " + session["owner_token"]}
+    workspace = server.get(base, headers=owner).json()["workspace_id"]
+    note = {"type": "sticky", "x": 5, "y": 5, "w": 100, "h": 100, "text": "Review"}
+    obj = server.post(base + "/objects", headers=owner, json=note).json()
+    assert server.post(base + "/comments", headers=owner, json={
+        "object_id": obj["id"], "text": "Ready",
+    }).is_success
+    assert server.post(base + "/versions", headers=owner, json={"name": "Draft"}).is_success
+
+    # Access denial alone would also pass if orphaned Yjs data remained.
+    async def stored():
+        async with engine.connect() as conn:
+            row = await conn.execute(sa.text("""
+                SELECT EXISTS(SELECT FROM rt_boards WHERE board_id = :id),
+                       EXISTS(SELECT FROM rt_versions WHERE board_id = :id),
+                       EXISTS(SELECT FROM comments WHERE board_id = :id)
+            """), {"id": board})
+            return tuple(row.one())
+
+    assert server.portal.call(stored) == (True, True, True)
+    assert server.delete("/api/workspaces/" + workspace, headers=owner).is_success
+    assert server.portal.call(stored) == (False, False, False)
+    assert server.post(base + "/objects", headers=owner, json=note).status_code == 403

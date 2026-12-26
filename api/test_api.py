@@ -101,6 +101,48 @@ def test_mentions_and_replies(client, monkeypatch):
     assert len(client.get(path, headers=editor).json()["comments"]) == 2
 
 
+def test_workspace_owner_can_rename_and_delete_in_isolation(client):
+    session = client.post("/api/eval/session").json()
+    owner = token(session["owner_token"])
+    spaces = "/api/workspaces"
+    keep = "/api/boards/" + session["board_id"]
+    for name in ("", "   ", "x" * 121):
+        assert client.post(spaces, headers=owner, json={"name": name}).status_code == 422
+    wid = client.post(spaces, headers=owner, json={"name": "Engineering"}).json()["id"]
+    path = f"{spaces}/{wid}"
+    make = {"name": "Architecture", "workspace_id": wid}
+    board = client.post("/api/boards", headers=owner, json=make).json()["id"]
+    board_path = f"/api/boards/{board}"
+    share = client.post(board_path + "/shares", headers=owner, json={"role": "viewer"}).json()
+    rename = {"name": "  Platform  "}
+    assert client.patch(path, json=rename).status_code == 401
+    assert client.delete(path).status_code == 401
+    for role in ("viewer", "commenter", "editor"):
+        guest = token(session[role + "_token"])
+        email = client.get("/api/me", headers=guest).json()["email"]
+        invite = {"email": email, "role": role}
+        assert client.post(path + "/members", headers=owner, json=invite).is_success
+        assert client.patch(path, headers=guest, json=rename).status_code == 403
+        assert client.delete(path, headers=guest).status_code == 403
+    for name in ("", "   ", "x" * 121):
+        assert client.patch(path, headers=owner, json={"name": name}).status_code == 422
+    assert client.patch(path, headers=owner, json=rename).json()["name"] == "Platform"
+    assert client.get(spaces, headers=guest).json()["workspaces"][0]["name"] == "Platform"
+    assert client.get(board_path, headers=guest).json()["role"] == "editor"
+    assert client.delete(path, headers=owner).is_success
+    assert client.get(spaces, headers=guest).json()["workspaces"] == []
+    for user in (owner, guest):
+        assert client.get(board_path, headers=user).status_code == 403
+        assert client.get("/internal/boards/" + board + "/access", headers={
+            **user, "X-Internal-Secret": "test-internal"
+        }).status_code == 403
+        assert client.get(keep, headers=user).is_success
+    assert client.post("/api/join", headers=guest, json=share).status_code == 404
+    assert client.post("/api/boards", headers=owner, json=make).status_code == 403
+    assert client.patch(path, headers=owner, json=rename).status_code == 403
+    assert client.delete(path, headers=owner).status_code == 403
+
+
 def test_change_workspace_role_keeps_board_overrides_and_revocations(client):
     session = client.post("/api/eval/session").json()
     owner = token(session["owner_token"])

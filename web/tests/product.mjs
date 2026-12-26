@@ -22,6 +22,54 @@ async function register(page, name) {
   await button(page, "Create account").click();
   return { email, password };
 }
+async function checkWorkspaces(page) {
+  const heading = (name) => page.getByRole("heading", { name, exact: true });
+  const options = (name) => button(page, "Workspace options for " + name);
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByLabel("Name", { exact: true });
+  await button(page, "New workspace").click();
+  await name.fill("Engineering");
+  await button(page, "Create workspace").click();
+  await expect(heading("Engineering")).toBeVisible();
+  await expect(button(page, "Engineering")).toHaveAttribute("aria-pressed", "true");
+  await options("Engineering").click();
+  await button(page, "Rename workspace").click();
+  await expect(name).toHaveValue("Engineering");
+  await name.fill("   ");
+  await button(page, "Save changes").click();
+  assert.equal(await name.evaluate((el) => el.validity.valid), false);
+  await name.fill(" Platform ");
+  await button(page, "Save changes").click();
+  await expect(heading("Platform")).toBeVisible();
+  await button(page, "New board").click();
+  await name.fill("Disposable board");
+  await button(page, "Create board").click();
+  await page.locator(".mc-root").waitFor();
+  await page.goto(base);
+  await expect(page.getByText("Disposable board", { exact: true })).toBeVisible();
+  // Target an unselected workspace, then cancel without changing the filter.
+  await options("Platform").click();
+  await button(page, "Delete workspace").click();
+  await expect(dialog).toContainText("Platform");
+  await expect(dialog).toContainText("all its boards");
+  await expect(button(page, "Cancel")).toBeFocused();
+  await button(page, "Cancel").click();
+  await expect(heading("All boards")).toBeVisible();
+  await button(page, "Platform").click();
+  await expect(page.getByText("Disposable board", { exact: true })).toBeVisible();
+  await options("Platform").click();
+  await button(page, "Delete workspace").click();
+  await dialog.getByRole("button", { name: "Delete workspace" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(heading("All boards")).toBeVisible();
+  await expect(options("Platform")).toHaveCount(0);
+  await expect(page.getByText("Disposable board", { exact: true })).toHaveCount(0);
+  await page.reload();
+  await page.locator(".sidebar .tile").first().waitFor();
+  await expect(page.locator(".workspaceRow")).toHaveCount(1);
+  await expect(page.getByText("Your boards will appear here.", { exact: false })).toBeVisible();
+  console.log("Workspace creation, rename, validation, cancellation and deletion passed");
+}
 try {
   await owner.goto(base);
   await owner.screenshot({ path: "test-results/auth.png" });
@@ -50,6 +98,7 @@ try {
   assert.deepEqual(redundant, []);
   console.log("Registration and login opened the workspace without reloading or fetching /me again");
   await owner.screenshot({ path: "test-results/dashboard.png" });
+  await checkWorkspaces(owner);
   await owner.getByText("Retrospective", { exact: true }).click();
   await button(owner, "Create board").click();
   await owner.locator(".mc-root").waitFor();

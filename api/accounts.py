@@ -123,6 +123,30 @@ async def create_workspace(body: Title, user_id: UserID):
         return await workspace(conn, user_id, body.name)
 
 
+@router.patch("/api/workspaces/{workspace_id}")
+async def rename_workspace(workspace_id: str, body: Title, user_id: UserID):
+    async with engine.begin() as conn:
+        updated = (await conn.execute(workspaces.update().where(
+            workspaces.c.id == workspace_id, workspaces.c.owner_id == user_id
+        ).values(name=body.name).returning(workspaces))).mappings().first()
+        if updated is None:
+            raise HTTPException(403, "Only the workspace owner can rename it")
+        return updated
+
+
+@router.delete("/api/workspaces/{workspace_id}")
+async def delete_workspace(workspace_id: str, user_id: UserID):
+    async with engine.begin() as conn:
+        # DELETE locks the same parent row as lock_workspace. Foreign keys
+        # remove boards, membership and dependent data in this transaction.
+        deleted = await conn.scalar(workspaces.delete().where(
+            workspaces.c.id == workspace_id, workspaces.c.owner_id == user_id
+        ).returning(workspaces.c.id))
+        if not deleted:
+            raise HTTPException(403, "Only the workspace owner can delete it")
+    return {"ok": True}
+
+
 async def lock_workspace(conn, workspace_id: str, user_id: str, roles=OWNER):
     # Membership edits serialize with board creation so a concurrently created
     # board cannot miss a workspace role change.

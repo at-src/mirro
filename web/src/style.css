@@ -359,11 +359,51 @@ button.active,
 .sidebar .logo {
   margin: 0 10px 32px;
 }
-.sidebar > button {
+.sidebar > button,
+.workspaceRow > button:first-child {
   justify-content: flex-start;
   padding: 11px 12px;
   gap: 12px;
   overflow-wrap: anywhere;
+}
+.workspaceList {
+  overflow-y: auto;
+}
+.workspaceRow {
+  display: flex;
+  align-items: center;
+  border-radius: 9px;
+  margin-bottom: 4px;
+}
+.workspaceRow.active {
+  background: var(--tint);
+}
+.workspaceRow > button:first-child {
+  min-width: 0;
+  flex: 1;
+  padding-right: 4px;
+  text-align: left;
+}
+.workspaceRow > button:first-child span:last-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.dashbody h1,
+.sidebar .user b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspaceMenu.drop {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  color: var(--ink);
+}
+.workspaceMenu:not(:popover-open) {
+  display: none;
 }
 .sidebar > .row {
   margin: 26px 4px 2px 12px;
@@ -416,6 +456,9 @@ button.active,
 .dashbody article {
   width: min(90%, 1100px);
   margin: 46px auto;
+}
+.dashbody article > .row > button {
+  flex-shrink: 0;
 }
 .dashbody h3 {
   margin: 36px 0 16px;

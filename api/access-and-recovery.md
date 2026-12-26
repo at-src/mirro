@@ -9,6 +9,7 @@ With Redis configured, login and registration share a fixed minute window of 12 
 ## Workspace inheritance
 
 - Only owners administer a workspace. An editor can create a board there. The workspace owner retains ownership of that board.
+- Owners can rename or delete a workspace from its sidebar menu. Both `PATCH` and `DELETE` on `/api/workspaces/{workspace_id}` check the owner ID in the SQL mutation. After confirmation, deletion permanently removes the workspace and all its boards, version history, comments, memberships and share links in one transaction. Provider spending records are retained.
 - New workspace invitations grant inherited roles on present and future boards. Creating a board and changing a workspace role acquire the same workspace row lock. Each mutation checks current access after taking the lock.
 - Changing an existing workspace member's role updates only existing inherited grants. It preserves explicit board overrides and does not restore a board membership removed by an owner.
 - Removing a workspace member removes inherited grants. A separate board grant is independent. Reinviting the removed user is a new grant to current boards.
