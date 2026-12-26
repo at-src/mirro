@@ -1,5 +1,13 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import vercel from "./vercel.json";
+
+// The Vercel deployment proxies HTTP but opens the socket directly on Caddy.
+// Derive both from one public origin. Local and Compose builds use their host.
+const gateway = vercel.rewrites.find((rule) => rule.source === "/api/:path*");
+const realtimeOrigin = process.env.VERCEL === "1" && gateway
+  ? new URL(gateway.destination).origin.replace(/^https:/, "wss:")
+  : "";
 const proxy = {
   "/api": { target: "http://127.0.0.1:8000" },
   "/ws/": { target: "ws://127.0.0.1:4000", ws: true },
@@ -11,6 +19,7 @@ const proxy = {
 };
 // Only immutable application assets and the public HTML shell belong in the offline cache.
 export default defineConfig({
+  define: { "import.meta.env.VITE_REALTIME_ORIGIN": JSON.stringify(realtimeOrigin) },
   plugins: [
     react(),
     {

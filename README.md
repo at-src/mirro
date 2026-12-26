@@ -17,7 +17,13 @@ curl -fsS http://localhost/api/health
 
 Open http://localhost, create an account and choose Retrospective. Postgres, Redis and Caddy use named volumes. Run `docker compose down` to stop the stack without discarding those volumes. The gateway serves the built React app and proxies only /api and /ws. Database and internal service ports stay inside Compose.
 
-For HTTPS on a host with a DNS name, point it at the host, allow 80 and 443, set SITE_ADDRESS to the hostname, and recreate the web service. Microphone access and service worker caching require a secure browser context such as HTTPS or localhost. Keep the web, HTTP API and WebSocket gateway on one origin. An external frontend alone cannot run the independent Python worker, PostgreSQL and Redis. Both realtime replicas share one machine in this configuration.
+For HTTPS on a host with a DNS name, point it at the host, allow 80 and 443, set SITE_ADDRESS to the hostname, and recreate the web service. Microphone access and service worker caching require a secure browser context such as HTTPS or localhost. Compose serves the web, HTTP API and WebSocket gateway on one origin. Both realtime replicas share one machine in this configuration.
+
+### Vercel frontend
+
+Set the Vercel project root to `web` and use the Vite preset. Before deploying a fork, replace the API destination in `web/vercel.json` with your own HTTPS gateway. On Vercel, Vite derives the direct secure WebSocket address from that same destination. The API, realtime replicas, worker and stores continue running in Compose. Keep all provider and database secrets on the backend. The public frontend needs none of them.
+
+The deployment uses an IP-based gateway hostname. Before releasing the address, take the frontend offline or move it to a gateway you control. After changing the gateway, redeploy the frontend and verify the evaluation routes, a board deep link and a live edit from another browser.
 
 ### Optional provider credentials
 

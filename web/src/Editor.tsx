@@ -179,7 +179,7 @@ function Room({
     const dbName = cacheKey + ":" + partition;
     const store = new IndexeddbPersistence(dbName, doc);
     const wsUrl =
-      location.origin.replace(/^http/, "ws") +
+      (import.meta.env.VITE_REALTIME_ORIGIN || location.origin.replace(/^http/, "ws")) +
       (import.meta.env.DEV && location.search.includes("replica=2")
         ? "/ws2"
         : "/ws");

@@ -9,6 +9,7 @@ dist/
 *.tsbuildinfo
 .pytest_cache/
 .local/
+.vercel/
 playwright-report/
 test-results/
 
