@@ -1,5 +1,23 @@
 # Canvas load and navigation
 
+## Public HTTPS deployment, 26 December 2026
+
+Revision `2c27b33` ran on a single Mumbai EC2 t3.medium with standard CPU credits, 4 GiB RAM and a 30 GiB gp3 volume. The two realtime containers shared this host with Caddy, the API, the worker, PostgreSQL and Redis. The client was Chrome 159.0.8154.113 on Windows 11, an i5-10300H with 8 GB RAM and a 1440 × 900 viewport. Traffic crossed the public internet.
+
+With `BASE_URL` set to the HTTPS origin, `CHROME_PATH` set to Chrome and `WARM=1`, run `node web/tests/benchmark.mjs`. It creates a disposable board. Six concurrent writers submitted 2,000 individual POSTs in 101.28 seconds before timing navigation. The board had a checkpoint at revision 1,920. Each fresh context started without IndexedDB or browser cache. Services stayed running throughout. Server caches were not explicitly flushed.
+
+| Trial | Fresh after paint (ms) | Warm after paint (ms) | Pan callbacks/s | P95 interval (ms) |
+|---|---:|---:|---:|---:|
+| 1 | 1,616 | 774 | 130.7 | 13.9 |
+| 2 | 2,813 | 575 | 136.0 | 13.7 |
+| 3 | 1,170 | 510 | 135.4 | 13.8 |
+
+Five of six samples met the two-second target. Trial 2 received the initial board state at 2,423 ms. The fresh metric measures rendering all objects and can precede socket readiness. In the second trial the socket opened at 2,822 ms. No latency guarantee follows from three trials.
+
+The prior deployment had one HTTP 503 during an overlapping bulk import, concurrency test and AI run. A separate import completed, but the first paint took 9,463 ms. After adding cold socket replay, fresh trials measured 2,812, 1,889 and 2,180 ms. The final version also requests a size-limited snapshot and contiguous updates alongside the editor on first visit. The socket reconciles subsequent edits. CPU credits, browser load and network conditions varied between runs. The final benchmark did not repeat the original simultaneous load mix.
+
+## Earlier local benchmarks
+
 See the [latest pre-release audit](audit.md) for the subsequent cold-load misses, startup changes and measurements on the revised bundle. The results below document earlier revisions.
 
 The benchmark opens a real board using a fresh browser context per trial. The [release lab](release.md) also measures the first board access after restarting the store and replicas. All results use local loopback networking.
