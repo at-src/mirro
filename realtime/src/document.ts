@@ -9,12 +9,16 @@ export class Fault extends Error {
 
 export const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const coordinate = z.number().finite().min(-1e9).max(1e9)
+// A lone surrogate changes on Yjs' UTF-8 wire. PostgreSQL JSONB (AI
+// inverses) also cannot represent NUL. Reject both before mutation.
+const plain = (limit: number) => z.string().max(limit).refine(value =>
+  !/[\u0000\uD800-\uDFFF]/u.test(value), "Invalid Unicode")
 const shape = z.object({
   id: identifier.optional(),
   type: z.enum(["sticky", "rect", "ellipse", "text", "connector", "frame"]),
   x: coordinate, y: coordinate, w: coordinate, h: coordinate,
-  text: z.string().max(100_000).default(""),
-  color: z.string().max(64).optional(),
+  text: plain(100_000).default(""),
+  color: plain(64).optional(),
   fontSize: z.number().positive().max(512).optional(),
   stackOrder: z.number().finite().optional(),
   frameId: identifier.nullable().optional(),
@@ -125,6 +129,28 @@ export function applyEdit(doc: Y.Doc, edit: Edit): Inverse[] {
   return inverse
 }
 
+// If B moved a note after A, undoing A must leave B's layout intact.
+// Transfer A's original values to B's undo record, except where B
+// observed a human edit between the jobs. Each key transfers only once.
+export function rebaseUndo(earlier: Inverse[], later: Inverse[]) {
+  const targets = new Map(earlier.filter(op => op.before).map(op => [op.id,op]))
+  let changed = false
+  for (const op of later) {
+    const target = targets.get(op.id)
+    if (!op.before || !target?.before || target.identity !== op.identity) continue
+    for (const key of Object.keys(op.after)) {
+      if (!Object.hasOwn(target.after,key)) continue
+      if (isDeepStrictEqual(op.before[key],target.after[key])) {
+        if (Object.hasOwn(target.before,key)) op.before[key] = target.before[key]
+        else delete op.before[key]
+        changed = true
+      }
+      delete target.after[key]
+    }
+  }
+  return changed
+}
+
 export function undoEdit(doc: Y.Doc, inverse: Inverse[]) {
   // An AI-created shape is removed only when unmodified. For existing shapes
   // compare fields independently so a later human edit survives a shared undo.
@@ -138,7 +164,11 @@ export function undoEdit(doc: Y.Doc, inverse: Inverse[]) {
       continue
     }
     for (const key of Object.keys(after)) {
-      if (isDeepStrictEqual(current[key], after[key])) setFields(item, { [key]: before[key] })
+      if (!isDeepStrictEqual(current[key], after[key])) continue
+      let value = before[key]
+      if (key === "frameId" && typeof value === "string" && objects(doc).get(value)?.get("type") !== "frame")
+        value = undefined
+      setFields(item, { [key]: value })
     }
   }
   if (!remove.size) return
@@ -162,8 +192,13 @@ export function undoEdit(doc: Y.Doc, inverse: Inverse[]) {
 export function applyBrowserUpdate(doc: Y.Doc, update: Uint8Array) {
   const entries = objects(doc)
   const touched = new Set<string>()
+  let changedType = false
   const collect = (events: Y.YEvent<any>[]) => {
     for (const event of events) {
+      if (event.path.length === 1 && event instanceof Y.YMapEvent && event.keysChanged.has("type")) {
+        const change = event.changes.keys.get("type")
+        if (change?.action === "update" && change.oldValue !== event.target.get("type")) changedType = true
+      }
       if (event.path.length) touched.add(String(event.path[0]))
       else if (event instanceof Y.YMapEvent) {
         for (const key of event.keysChanged) touched.add(key)
@@ -178,7 +213,9 @@ export function applyBrowserUpdate(doc: Y.Doc, update: Uint8Array) {
   } finally {
     entries.unobserveDeep(collect)
   }
-  if (doc.share.size !== 1) throw new Fault(422, "Unexpected document root")
+  if (changedType) throw new Fault(422, "Cannot change type")
+  // Map-shaped roots must not hide sequence data from a mismatched Y.Array.
+  if (doc.share.size !== 1 || entries._length !== 0) throw new Fault(422, "Unexpected document root")
   // An out-of-order frame can leave missing dependencies in Yjs memory
   // without producing a persistable delta. Roll back and request a fresh diff.
   if (doc.store.pendingStructs || doc.store.pendingDs) throw new Fault(428, "Incomplete update")
@@ -188,11 +225,17 @@ export function applyBrowserUpdate(doc: Y.Doc, update: Uint8Array) {
     if (!(item instanceof Y.Map) || item.get("id") !== id || !(item.get("text") instanceof Y.Text))
       throw new Fault(422, "Invalid object structure")
     const text = item.get("text") as Y.Text
-    if (text.length > 100_000 || item.size > Object.keys(fields.shape).length)
+    if (text.length > 100_000 || item.size > Object.keys(fields.shape).length || item._length !== 0)
       throw new Fault(422, "Invalid object structure")
+    const content = text.toString()
+    if (text.constructor !== Y.Text || text.length !== content.length ||
+        Object.keys(text.getAttributes()).length ||
+        text.toDelta().some((part: {attributes?: unknown}) => part.attributes))
+      throw new Fault(422, "Expected plain text")
     // Only touched objects are inspected. Reject nested values under scalar
     // fields before any recursive conversion or JSON serialization.
     const value = Object.create(null)
+    value.text = content
     for (const [key, field] of item) {
       if (key === "text") continue
       if (!Object.hasOwn(fields.shape,key) || (typeof field === "object" && field !== null))

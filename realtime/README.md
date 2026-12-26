@@ -29,6 +29,9 @@ Run `npm run dev` locally, or `npm run build` and `npm start` for the compiled s
 
 ## Failure handling and service boundaries
 
+- Each new AI inverse stores the board sequence at application. When two clusters affect the same note, reversing the older one transfers its prior field values to the next active operation under the same board lock. A human edit between clusters stays in the later inverse. The startup migration adds nullable `rt_ai.base_seq` and older records retain timestamp ordering.
+- Browsers may send their cached `role` on the WebSocket URL. A mismatch with the authorized role closes the connection with code 4403 so the browser can reload its permissions. Only the API can grant access.
+
 - The service accepts a typed set of canvas fields. Ordinary updates validate touched objects without enumerating the board. An incomplete Yjs update is rolled back and the server requests a new diff from the client. Corrupt shapes are rejected before persistence.
 - The internal object listing includes the current generation and revision. AI writes can supply `expected_revision`, checked under the board lock after job deduplication. A delayed model result for a changed document returns HTTP 409. Internal single-object reads let FastAPI verify comment targets without serializing the entire board.
 - FastAPI owns the `boards` table. Service startup serializes DDL via an advisory transaction lock. If FastAPI has not initialized yet, the service checks again every three seconds. Once the table exists it attaches a cascading foreign key for board deletion. The constraint leaves orphaned rows from previous versions untouched.

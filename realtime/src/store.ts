@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { Pool, type PoolClient } from "pg"
 import * as Y from "yjs"
-import { objects, Fault, type Inverse } from "./document.js"
+import { objects, Fault, rebaseUndo, type Inverse } from "./document.js"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS rt_boards (
@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS rt_ai (
   undone boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY(board_id, generation, operation_id)
-);`
+);
+ALTER TABLE rt_ai ADD COLUMN IF NOT EXISTS base_seq int;`
 
 type Revision = { generation: number; seq: number }
 type Head = Revision & { checkpoint: number }
@@ -95,7 +96,7 @@ export class Transaction {
 
   async operations() {
     const { rows } = await this.db.query(
-      "SELECT operation_id,undone FROM rt_ai WHERE board_id=$1 AND generation=$2 ORDER BY created_at DESC",
+      "SELECT operation_id,undone FROM rt_ai WHERE board_id=$1 AND generation=$2 ORDER BY base_seq DESC NULLS LAST,created_at DESC,operation_id DESC",
       [this.board, this.generation])
     return { operations: rows }
   }
@@ -108,8 +109,26 @@ export class Transaction {
   }
 
   async record(id: string, inverse: Inverse[]) {
-    await this.db.query("INSERT INTO rt_ai(board_id,generation,operation_id,inverse) VALUES ($1,$2,$3,$4)",
-      [this.board, this.generation, id, JSON.stringify(inverse)])
+    await this.db.query("INSERT INTO rt_ai(board_id,generation,operation_id,inverse,base_seq) VALUES ($1,$2,$3,$4,$5)",
+      [this.board, this.generation, id, JSON.stringify(inverse), this.revision])
+  }
+
+  async rebaseLater(id: string, inverse: Inverse[]) {
+    if (!inverse.some(op => op.before)) return
+    // The board row lock serializes application and reversal across replicas.
+    // Legacy operations without base_seq retain their timestamp ordering.
+    const { rows } = await this.db.query<{operation_id:string, inverse:Inverse[]}>(`
+      SELECT later.operation_id,later.inverse FROM rt_ai later
+      JOIN rt_ai target USING(board_id,generation)
+      WHERE later.board_id=$1 AND later.generation=$2 AND target.operation_id=$3 AND NOT later.undone
+        AND (COALESCE(later.base_seq,-1),later.created_at,later.operation_id)
+          > (COALESCE(target.base_seq,-1),target.created_at,target.operation_id)
+      ORDER BY later.base_seq NULLS FIRST,later.created_at,later.operation_id`, [this.board,this.generation,id])
+    for (const op of rows) {
+      if (!rebaseUndo(inverse,op.inverse)) continue
+      await this.db.query("UPDATE rt_ai SET inverse=$4 WHERE board_id=$1 AND generation=$2 AND operation_id=$3",
+        [this.board,this.generation,op.operation_id,JSON.stringify(op.inverse)])
+    }
   }
 
   async markUndone(id: string) {

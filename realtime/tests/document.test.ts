@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import * as Y from "yjs"
-import { applyBrowserUpdate, createObject, objects, patchObject, readAll, applyEdit, parseEdit, undoEdit } from "../src/document.js"
+import { applyBrowserUpdate, createObject, objects, patchObject, readAll, applyEdit, parseEdit, rebaseUndo, undoEdit } from "../src/document.js"
 import { load } from "../src/store.js"
 
 const sticky = { id:"abc",type:"sticky",x:1,y:2,w:180,h:160,text:"Draft" }
@@ -31,6 +31,83 @@ test("the wire schema validates styling and IDs as well as coordinates", () => {
   assert.throws(()=>patchObject(client,"abc",{id:"another"}))
   objects(client).get("abc")!.set("fontSize",bad.fontSize)
   assert.throws(()=>applyBrowserUpdate(load(),Y.encodeStateAsUpdate(client)))
+})
+
+test("plain text round-trips UTF-8 and rejects NUL and lone surrogates", () => {
+  const doc = load()
+  for (const text of ["bad\uD800","\uDC00bad","a\0b"]) {
+    assert.throws(()=>createObject(doc,{...sticky,text}),/Invalid Unicode/)
+    assert.equal(objects(doc).size,0)
+  }
+  const text = "日本語 👩‍💻"
+  createObject(doc,{...sticky,text})
+  assert.throws(()=>patchObject(doc,"abc",{text:"\uD800"}),/Invalid Unicode/)
+  const reader = load()
+  applyBrowserUpdate(reader,Y.encodeStateAsUpdate(doc))
+  assert.deepEqual(readAll(reader),[{...sticky,text}])
+})
+
+test("browser updates reject hidden rich content and type changes", () => {
+  const doc = load()
+  createObject(doc,sticky)
+  const base = Y.encodeStateAsUpdate(doc)
+  const mutations: ((text:Y.Text)=>void)[] = [
+    text => text.format(0,2,{bold:true}),
+    text => text.setAttribute("style","hidden"),
+    text => text.insertEmbed(0,{image:"hidden"})
+  ]
+  for (const mutate of mutations) {
+    const client = load(base)
+    mutate(objects(client).get("abc")!.get("text") as Y.Text)
+    assert.throws(()=>applyBrowserUpdate(load(base),Y.encodeStateAsUpdate(client)),/Expected plain text/)
+  }
+  const changed = load(base)
+  objects(changed).get("abc")!.set("type","frame")
+  assert.throws(()=>applyBrowserUpdate(load(base),Y.encodeStateAsUpdate(changed)),/Cannot change type/)
+  const array = new Y.Doc()
+  array.getArray("objects").push(["unexpected"])
+  assert.throws(()=>applyBrowserUpdate(load(),Y.encodeStateAsUpdate(array)),/Unexpected document root/)
+})
+
+test("undo cannot reattach a note to a frame deleted during clustering", () => {
+  const doc = load()
+  createObject(doc,{...sticky,id:"original",type:"frame"})
+  createObject(doc,{...sticky,frameId:"original"})
+  const edit = parseEdit({job_id:"job",generation:1,
+    create:[{...sticky,id:"cluster",type:"frame"}],update:[{id:"abc",frameId:"cluster"}]})
+  const inverse = doc.transact(()=>applyEdit(doc,edit))
+  objects(doc).delete("original")
+  doc.transact(()=>undoEdit(doc,inverse))
+  assert.deepEqual(readAll(doc),[sticky])
+})
+
+test("undo three overlapping clusters in either order and retain interleaved human edits", () => {
+  for (const order of [[0,1,2],[1,0,2],[2,1,0],[0,2,1],[1,2,0],[2,0,1]]) {
+    const doc = load()
+    createObject(doc,sticky)
+    const records = ["A","B","C"].map((frameId,i)=>{
+      if (i===1) patchObject(doc,"abc",{x:210})
+      return doc.transact(()=>applyEdit(doc,parseEdit({
+        generation:1,job_id:frameId,create:[{...sticky,id:frameId,type:"frame"}],
+        update:[{id:"abc",frameId,x:100+i,y:200}]
+      })))
+    })
+    patchObject(doc,"abc",{text:"Reviewed"})
+    const active = new Set([0,1,2])
+    for (const i of order) {
+      active.delete(i)
+      for (const j of active) if (j>i) rebaseUndo(records[i],records[j])
+      doc.transact(()=>undoEdit(doc,records[i]))
+      const top = Math.max(...active)
+      if (top >= 0) {
+        const current = objects(doc).get("abc")!
+        assert.equal(current.get("frameId"),"ABC"[top])
+        assert.equal(current.get("y"),200)
+      }
+    }
+    assert.deepEqual(readAll(doc),[{...sticky,x:210,text:"Reviewed"}])
+    doc.destroy()
+  }
 })
 
 test("Shared undo detaches retained text and protects human connector endpoints", () => {

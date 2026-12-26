@@ -220,6 +220,7 @@ export async function createRealtime(config: Config) {
     const board = /^\/ws\/([\w-]{1,128})$/.exec(url.pathname)?.[1]
     const token = url.searchParams.get("token")
     const generation = Number(url.searchParams.get("generation"))
+    const expectedRole = url.searchParams.get("role")
     if (!board || !token || token.length > 8192 || !Number.isSafeInteger(generation) || generation < 1) return socket.close(4403)
     let peer: Peer | undefined
     let pending = 0
@@ -238,6 +239,11 @@ export async function createRealtime(config: Config) {
     // frames sent by y-websocket immediately on connection.
     let queue = (async () => {
       const principal = await access(board, token)
+      // An offline browser can reopen with a cached editor role. Require it
+      // to refresh metadata before syncing if that role has since changed.
+      // The hint never grants access. Every write still rechecks membership.
+      if (expectedRole !== null && principal.role !== expectedRole)
+        throw new Fault(403, "Permissions changed")
       await store.run(board, () => {
         if (socket.readyState !== WebSocket.OPEN) return
         peer = { socket, board, generation, token, principal, alive:true }

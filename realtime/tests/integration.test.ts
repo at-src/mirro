@@ -113,6 +113,8 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   assert.equal(objects(doc).size,1)
   const badIdentity = new WebSocket(a.replace("http://","ws://")+"/ws/"+board+"?token=unknown&generation=1")
   assert.equal((await once(badIdentity,"close"))[0],4403)
+  const staleEditor = new WebSocket(b.replace("http://","ws://")+"/ws/"+board+"?token=viewer&generation=1&role=editor")
+  assert.equal((await once(staleEditor,"close"))[0],4403)
   const unauthenticated = await fetch(a+"/internal/boards/"+board+"/objects")
   assert.equal(unauthenticated.status,403)
   for (const role of ["viewer","commenter"]) {
@@ -197,10 +199,26 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   const restored = (await request(a,"objects")).objects
   assert.equal(restored.length,22)
   assert.deepEqual(restored.find((obj:any) => obj.id===id),{...sticky,id,text:"Human"})
+  // Two clusters can use the same positions. A reversal of the older
+  // operation must leave the newer layout intact and survive compaction.
+  const cluster = (job:string,x:number) => ({
+    job_id:job,generation:1,create:[{...sticky,id:job,type:"frame"}],
+    update:[{id,x,y:200,frameId:job}]
+  })
+  await request(a,"ai",cluster("first",100))
+  await request(b,"objects/"+id,{x:80},"PATCH")
+  await request(b,"ai",cluster("second",300))
+  await request(a,"objects/"+id,{text:"Reviewed"},"PATCH")
+  await Promise.all([a,b].map(url=>request(url,"ai/undo",{operation_id:"first"})))
+  assert.deepEqual(await request(b,"objects/"+id),{...sticky,id,x:300,y:200,frameId:"second",text:"Reviewed"})
+  await request(b,"ai/undo",{operation_id:"second"})
+  assert.deepEqual(await request(a,"objects/"+id),{...sticky,id,x:80,text:"Reviewed"})
+  assert.equal((await request(a,"objects")).objects.length,22)
   const counts = await db.query("SELECT count(*) AS n FROM rt_updates WHERE board_id=$1",[board])
   assert.ok(Number(counts.rows[0].n) < config.compactEvery)
   const fresh = await boot()
   assert.equal((await request(fresh,"objects")).objects.length,22)
+  assert.deepEqual(await request(fresh,"objects/"+id),{...sticky,id,x:80,text:"Reviewed"})
   const clients = await Promise.all(Array.from({length:10}, (_,i) => connect(i%2?a:b,"editor")))
   for (const [i,client] of clients.entries()) {
     const before = Y.encodeStateVector(client.doc)
