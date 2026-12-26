@@ -18,7 +18,14 @@ env.setdefault("REALTIME_URL", "http://127.0.0.1:4000")
 children = []
 
 def start(args, directory, **overrides):
-    children.append(subprocess.Popen(args, cwd=root / directory, env={**env, **overrides}))
+    child_env = {**env, **overrides}
+    for key, consumer in [("DEEPSEEK_API_KEY","worker.py"), ("PASCAL_API_KEY","uvicorn")]:
+        if consumer not in args:
+            child_env.pop(key, None)
+    if directory == "web":
+        for key in ("DATABASE_URL", "JWT_SECRET", "INTERNAL_SECRET", "POSTGRES_PASSWORD", "REDIS_URL"):
+            child_env.pop(key, None)
+    children.append(subprocess.Popen(args, cwd=root / directory, env=child_env))
 
 try:
     start([sys.executable, "-m", "uvicorn", "main:app", "--port", "8000"], "api")

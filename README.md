@@ -21,7 +21,7 @@ For HTTPS on a host with a DNS name, point it at the host, allow 80 and 443, set
 
 ### Optional provider credentials
 
-Set OPENAI_API_KEY, OPENAI_BASE_URL and OPENAI_MODEL for an OpenAI-compatible chat completions endpoint. The worker requests structured JSON. OPENAI_RESPONSE_FORMAT=json_object enables a compatibility mode. PASCAL_API_KEY, PASCAL_BASE_URL and PASCAL_MODEL configure OpenAI-shaped audio transcription. Only the API handles the microphone upload. The browser has no provider keys. See [provider configuration and data flow](api/README.md).
+The root `.env` contains DEEPSEEK_API_KEY for the Python worker and PASCAL_API_KEY for the transcription API. Restart services after changes. The text provider is DeepSeek Flash with thinking disabled. Speech uses Pascal's whisper-large-v3-turbo. Do not put either key in web/, use a VITE_ prefix or paste a key into a browser. See [the provider and budget guide](api/README.md) and [live provider results](docs/providers.md).
 
 Keep evaluation data disposable. Anyone reaching an enabled evaluation endpoint can mint board credentials. Disable it after judging. Protect the hostname, constrain provider spend and do not log socket query strings or invite links.
 

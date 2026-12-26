@@ -11,3 +11,6 @@ dist/
 .local/
 playwright-report/
 test-results/
+
+**/deepseek-key.txt
+**/pascalapiforjudging.txt

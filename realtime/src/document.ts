@@ -29,7 +29,7 @@ const aiEdit = z.object({
 })
 type Entry = Record<string, unknown>
 export type Edit = z.infer<typeof aiEdit>
-export type Inverse = { id: string, before: Entry | null, after: Entry }
+export type Inverse = { id: string, identity?: string, before: Entry | null, after: Entry }
 export const parseEdit = (data: unknown) => aiEdit.parse(data)
 
 export function objects(doc: Y.Doc) {
@@ -40,6 +40,23 @@ export function readAll(doc: Y.Doc) {
   return Array.from(objects(doc).values(), (obj) => obj.toJSON())
 }
 
+// Preserve the original Yjs IDs of the unchanged prefix and suffix. A full
+// delete/reinsert would duplicate both sides of an independent offline edit.
+function replaceText(text: Y.Text, value: string) {
+  const old = text.toString()
+  if (value === old) return
+  let start = 0
+  let end = 0
+  while (start < old.length && old[start] === value[start]) start++
+  // Y.Text indexes UTF-16. Never retain half of a surrogate pair.
+  if (start && /[\uD800-\uDBFF]/.test(old[start-1])) start--
+  while (end < Math.min(old.length, value.length) - start &&
+    old[old.length-1-end] === value[value.length-1-end]) end++
+  if (end && /[\uDC00-\uDFFF]/.test(old[old.length-end])) end--
+  if (old.length > start + end) text.delete(start, old.length - start - end)
+  if (value.length > start + end) text.insert(start, value.slice(start, value.length - end))
+}
+
 function setFields(map: Y.Map<unknown>, data: Entry) {
   for (const [key, value] of Object.entries(data)) {
     if (key === "id" || key === "__proto__" || key === "constructor" || key === "prototype") continue
@@ -47,12 +64,8 @@ function setFields(map: Y.Map<unknown>, data: Entry) {
       map.delete(key)
     } else if (key === "text") {
       const content = map.get("text")
-      if (content instanceof Y.Text) {
-        if (content.toString() !== value) {
-          content.delete(0, content.length)
-          content.insert(0, String(value))
-        }
-      } else map.set("text", new Y.Text(String(value)))
+      if (content instanceof Y.Text) replaceText(content, String(value))
+      else map.set("text", new Y.Text(String(value)))
     } else if (!isDeepStrictEqual(map.get(key), value)) map.set(key, value)
   }
 }
@@ -84,17 +97,26 @@ export function patchObject(doc: Y.Doc, id: string, input: unknown) {
   return { id }
 }
 
+// A user may delete and recreate a shape with the same external ID. The
+// nested map's Yjs ID survives snapshots but changes on replacement.
+function identity(item: Y.Map<unknown>) {
+  const id = Y.createRelativePositionFromTypeIndex(item, 0).type!
+  return id.client + ":" + id.clock
+}
+
 export function applyEdit(doc: Y.Doc, edit: Edit): Inverse[] {
   const inverse: Inverse[] = []
   for (const data of edit.update) {
     const { id, ...patch } = data
-    const before = find(doc, id).toJSON()
+    const item = find(doc, id)
+    const before = item.toJSON()
     patchObject(doc, id, patch)
-    inverse.push({ id, before, after: patch })
+    inverse.push({ id, identity: identity(item), before, after: patch })
   }
   for (const data of edit.create) {
     const { id } = createObject(doc, data)
-    inverse.push({ id, before: null, after: find(doc, id).toJSON() })
+    const item = find(doc, id)
+    inverse.push({ id, identity: identity(item), before: null, after: item.toJSON() })
   }
   return inverse
 }
@@ -102,18 +124,34 @@ export function applyEdit(doc: Y.Doc, edit: Edit): Inverse[] {
 export function undoEdit(doc: Y.Doc, inverse: Inverse[]) {
   // An AI-created shape is removed only when unmodified. For existing shapes
   // compare fields independently so a later human edit survives a shared undo.
-  for (const { id, before, after } of [...inverse].reverse()) {
+  const remove = new Set<string>()
+  for (const { id, identity: original, before, after } of [...inverse].reverse()) {
     const item = objects(doc).get(id)
-    if (!item) continue
+    if (!item || (original && identity(item) !== original)) continue
     const current = item.toJSON()
     if (before === null) {
-      if (isDeepStrictEqual(current, after)) objects(doc).delete(id)
+      if (isDeepStrictEqual(current, after)) remove.add(id)
       continue
     }
     for (const key of Object.keys(after)) {
       if (isDeepStrictEqual(current[key], after[key])) setFields(item, { [key]: before[key] })
     }
   }
+  // Preserve endpoints referenced by a later human connector. A retained
+  // summary stays editable as loose text when its AI frame is removed.
+  const entries = objects(doc)
+  entries.forEach((item, id) => {
+    if (remove.has(id) || item.get("type") !== "connector") return
+    for (const key of ["from","to"]) {
+      const target = item.get(key)
+      if (typeof target === "string") remove.delete(target)
+    }
+  })
+  for (const id of remove) entries.delete(id)
+  entries.forEach(item => {
+    const frame = item.get("frameId")
+    if (typeof frame === "string" && remove.has(frame)) item.delete("frameId")
+  })
 }
 
 export function applyBrowserUpdate(doc: Y.Doc, update: Uint8Array) {
@@ -135,8 +173,8 @@ export function applyBrowserUpdate(doc: Y.Doc, update: Uint8Array) {
   }
   if (doc.share.size !== 1) throw new Fault(422, "Unexpected document root")
   for (const id of touched) {
+    if (!entries.has(id)) continue
     const item = entries.get(id)
-    if (!item) continue
     if (!(item instanceof Y.Map) || item.get("id") !== id || !(item.get("text") instanceof Y.Text))
       throw new Fault(422, "Invalid object structure")
     fields.parse(item.toJSON())

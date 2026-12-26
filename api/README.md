@@ -16,9 +16,15 @@ All reads require an active board membership. WebSocket access is checked by the
 
 ## AI configuration
 
-- `OPENAI_API_KEY`, `OPENAI_BASE_URL` (default `https://api.openai.com/v1`), `OPENAI_MODEL` (default `gpt-4o-mini`). The selected model must support chat completions with JSON Schema output. Set `OPENAI_RESPONSE_FORMAT=json_object` for JSON-only endpoints with Pydantic validating the payload.
-- `PASCAL_API_KEY`, `PASCAL_BASE_URL` (default `https://api.pascalai.tech/v1`), `PASCAL_MODEL` (default `whisper-1`). Audio goes to the configured provider's `/audio/transcriptions` endpoint. Confirm these settings for the provider account before the live demo.
-- Neither key belongs in frontend code. Text jobs send selected board content and prompts to the configured text provider. Diagrams use only the prompt. Voice input sends the uploaded recording to the ASR endpoint. A request limit applies across both integrations per user.
+- `DEEPSEEK_API_KEY` configures the worker. It posts to https://api.deepseek.com/chat/completions with model deepseek-flash, thinking disabled, JSON object output, an explicit schema in each prompt and strict Pydantic validation. Only the diagram prompt or the relevant board contents are sent. Never put private information in an AI request.
+- `PASCAL_API_KEY` configures FastAPI. The transcription endpoint is https://api.pascalai.tech/v1/audio/transcriptions. The default PASCAL_MODEL is whisper-large-v3-turbo. The API forwards the recording with a generated filename. The browser receives only the transcript.
+- The four text features and voice share fixed-minute Redis counters. Limits are 12 submissions per user and 40 across the service. Invalid roles cannot enqueue work. Each text job can attempt at most twice. Outputs are capped at 1,700 tokens for clustering, 1,900 for diagrams, 1,100 for summaries and 1,350 for critiques.
+
+### Spending guard
+
+`DEEPSEEK_BUDGET_USD` defaults to 0.30 and can only lower that ceiling. The worker verifies the USD balance before inference and leaves 0.80 in reserve. Unavailable balance data blocks inference. The PostgreSQL table deepseek_usage is independent of boards and survives deletion, process restarts and queue replay. Each attempt first reserves the peak price of one token per input UTF-8 byte plus a 2,048-token allowance and the full output limit. The admission transaction takes a shared advisory lock across workers. After the request it replaces the reservation with the peak-price charge for reported input, cached and output tokens. Failed calls with uncertain usage retain their reservation. The separate time-adjusted estimate uses [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing). Weekday Chinese holidays may be overestimated.
+
+For a server-side report set DATABASE_URL and run `python api/deepseek.py` from the root. Monetary columns ending in nusd are billionths of a dollar. The cap applies to all Mirro workers using the same PostgreSQL database. Keep that ledger intact. A fresh database has no previous spending history. Carry forward the ledger or reduce the new limit before using the same key in another environment. Other applications using the same account can spend independently. Check provider rates before future use. Pascal billing is separate.
 
 ## Queue recovery and shared undo
 

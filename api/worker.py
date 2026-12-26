@@ -105,7 +105,7 @@ async def perform(job):
             }
         inputs = select_inputs(request, objects)
         await advance(job, "generating", 40)
-        output = await generate(request, inputs)
+        output = await generate({**request, "job_id": job.id}, inputs)
         await allowed(job)
         if isinstance(output, Critique):
             await advance(job, "applying", 85)
@@ -134,6 +134,7 @@ async def process(message_id, fields):
             log.warning("Job %s attempt %s failed (%s)", job.id, job.attempts, type(exc).__name__)
             fatal = isinstance(exc, Problem) or isinstance(exc, HTTPException) and exc.status_code < 500
             if not fatal and job.attempts < 2:
+                await asyncio.sleep(1.5)
                 await advance(job, "queued", 5)
                 await queue.xadd(STREAM, {"id": job.id})
             else:

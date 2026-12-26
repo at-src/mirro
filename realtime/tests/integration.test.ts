@@ -46,8 +46,11 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   const secret = randomUUID()
   const api = createServer((req,res) => {
     if (req.headers["x-internal-secret"] !== secret) return res.writeHead(403).end()
-    const role = req.headers.authorization?.slice(7)
-    res.end(JSON.stringify({role,user:{id:role,name:role}}))
+    const token = req.headers.authorization?.slice(7)
+    const role = token === "slow-editor" ? "editor" : token
+    const respond = () => res.end(JSON.stringify({role,user:{id:role,name:role}}))
+    if (token === "slow-editor") setTimeout(respond,100)
+    else respond()
   })
   const board = randomUUID()
   const db = new Pool({connectionString:process.env.TEST_DATABASE_URL})
@@ -116,6 +119,17 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   }
   assert.equal((await request(a,"objects")).objects[0].text,"initial")
 
+  // A reload can close the socket while a write is waiting for an access check.
+  const quick = await connect(a,"slow-editor")
+  for (const x of [90,91]) {
+    const before = Y.encodeStateVector(quick.doc)
+    quick.doc.transact(() => patchObject(quick.doc,id,{x}))
+    quick.ws.send(frame(out => sync.writeUpdate(out,Y.encodeStateAsUpdate(quick.doc,before))))
+  }
+  quick.ws.close()
+  await waitFor(() => objects(doc).get(id)?.get("x") === 91)
+  await request(a,"objects/"+id,{x:sticky.x},"PATCH")
+
   const reader = await connect(a,"viewer")
   presence.setLocalState({user:{name:"impersonated",color:"#0123ab"},cursor:{x:12,y:34}})
   const cursor = enc.createEncoder()
@@ -136,11 +150,21 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   const {id:version} = await request(a,"versions",{name:"Before bulk"})
   await Promise.all(Array.from({length:20},(_,i) => request(i%2?a:b,"objects",{...sticky,x:i})))
   await waitFor(() => objects(reader.doc).size === 22 && objects(doc).size === 22)
+  assert.equal((await request(b,"versions/"+version)).objects.length,2)
+  assert.ok((await request(a,"versions")).versions.some((v:any) => v.name==="Automatic checkpoint"))
+  const rejected = await fetch(a+"/internal/boards/"+board+"/ai",{
+    method:"POST", headers:{"X-Internal-Secret":secret},
+    body:JSON.stringify({job_id:"conflict",generation:1,update:[{id,x:9000}],create:[{...sticky,id}]})
+  })
+  assert.equal(rejected.status,409)
+  assert.equal((await request(a,"objects")).objects.find((o:any)=>o.id===id).x,sticky.x)
+  assert.deepEqual((await request(a,"ai")).operations,[])
   const op = {job_id:"edit",generation:1,create:[{...sticky,id:"diagram"}],update:[{id,x:500}]}
   await Promise.all([request(a,"ai",op),request(b,"ai",op)])
   assert.equal((await request(b,"objects")).objects.length,23)
   await request(a,"objects/"+id,{text:"Human"},"PATCH")
-  await request(b,"ai/undo",{operation_id:"edit"})
+  await Promise.all([a,b].map(url=>request(url,"ai/undo",{operation_id:"edit"})))
+  assert.deepEqual((await request(a,"ai")).operations,[{operation_id:"edit",undone:true}])
   const restored = (await request(a,"objects")).objects
   assert.equal(restored.length,22)
   assert.deepEqual(restored.find((obj:any) => obj.id===id),{...sticky,id,text:"Human"})
@@ -169,6 +193,10 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   assert.equal(restore.generation,2)
   assert.equal((await closed)[0],4409)
   assert.equal((await request(b,"objects")).objects.length,2)
+  assert.deepEqual((await request(b,"ai")).operations,[])
+  const history = (await request(b,"versions")).versions
+  const previous = history.find((v:any) => v.name==="Before restore")
+  assert.equal((await request(a,"versions/"+previous.id)).objects.length,32)
   const stale = new WebSocket(a.replace("http://","ws://")+"/ws/"+board+"?token=owner&generation=1")
   assert.equal((await once(stale,"close"))[0],4409)
 })

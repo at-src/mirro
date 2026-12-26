@@ -84,6 +84,57 @@ try {
     assert.equal((await board()).length,name==='retro'?14:20)
     await page.keyboard.press('Control+z')
   }
+  // A drag preview must not overwrite a concurrent edit to an untouched field.
+  await page.reload()
+  await tool('rect')
+  await drag(400,300,600,450)
+  const [initial]=await board()
+  await page.mouse.move(600,450)
+  await page.mouse.down()
+  await page.mouse.move(635,475)
+  await page.evaluate(id=>window.remoteMove(id),initial.id)
+  await page.mouse.up()
+  const [resized]=await board()
+  assert.equal(resized.x,173,'Resize preserved the concurrent horizontal move')
+  assert.equal(resized.w,235)
+  await page.keyboard.press('Control+z')
+  const [undone]=await board()
+  assert.equal(undone.x,173)
+  assert.equal(undone.w,initial.w)
+
+  // Two emoji can share a UTF-16 high surrogate, so edit boundaries matter.
+  await tool('sticky')
+  await page.mouse.click(750,600)
+  const input=page.getByRole('textbox')
+  await input.fill('Test 🧠')
+  await input.fill('Test 🧪')
+  assert.equal((await board())[1].text,'Test 🧪')
+  // These two code points share their low surrogate instead.
+  await input.fill('Test '+String.fromCodePoint(0x10000))
+  await input.fill('Test '+String.fromCodePoint(0x10400))
+  await page.keyboard.press('Enter')
+  assert.equal((await board())[1].text,'Test '+String.fromCodePoint(0x10400))
+  await page.mouse.move(750,600)
+  await page.mouse.down()
+  await page.mouse.move(750,640)
+  const sticky=(await board())[1]
+  await page.evaluate(id=>window.remoteMove(id),sticky.id)
+  await page.mouse.up()
+  const moved=(await board())[1]
+  assert.equal(moved.x,173,'Vertical drag preserved the concurrent horizontal move')
+  assert.equal(moved.y,sticky.y+40)
+
+  // A new object should remain above a pre-existing same-layer shape,
+  // even if its random ID sorts earlier.
+  await page.evaluate(()=>window.remoteInsert())
+  await tool('sticky')
+  await page.mouse.click(478,350)
+  await input.fill('Front')
+  await page.keyboard.press('Enter')
+  const front=(await board()).at(-1)
+  await page.mouse.click(478,350)
+  const selected=await page.locator('.mc-outline').getAttribute('data-object-id')
+  assert.equal(selected,front.id)
   assert.deepEqual(errors,[])
   console.log('Canvas browser checks passed')
 } finally {

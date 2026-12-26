@@ -6,6 +6,84 @@ import { load } from "../src/store.js"
 
 const sticky = { id:"abc",type:"sticky",x:1,y:2,w:180,h:160,text:"Draft" }
 
+test("Shared undo detaches retained text and protects human connector endpoints", () => {
+  const doc = load()
+  const edit = parseEdit({job_id:"summary",generation:1,create:[
+    {...sticky,id:"frame",type:"frame"},
+    {...sticky,id:"summary",type:"text",frameId:"frame"},
+    {...sticky,id:"node",type:"rect"}
+  ]})
+  const inverse = doc.transact(() => applyEdit(doc, edit))
+  doc.transact(() => {
+    patchObject(doc,"summary",{text:"edited by hand"})
+    createObject(doc,{...sticky,id:"edge",type:"connector",from:"summary",to:"node"})
+    undoEdit(doc,inverse)
+  })
+  assert.equal(objects(doc).get("summary")!.has("frameId"),false)
+  assert.equal(objects(doc).has("frame"),false)
+  assert.equal(objects(doc).has("node"),true)
+})
+
+test("HTTP replacement retains Y.Text identity for independent offline range edits", () => {
+  const a = load()
+  a.transact(() => createObject(a,{...sticky,text:"abc"}))
+  const b = load(Y.encodeStateAsUpdate(a))
+  a.transact(() => patchObject(a,"abc",{text:"Xbc"}))
+  b.transact(() => patchObject(b,"abc",{text:"abY"}))
+  applyBrowserUpdate(a,Y.encodeStateAsUpdate(b))
+  applyBrowserUpdate(b,Y.encodeStateAsUpdate(a))
+  assert.equal(readAll(a)[0].text,"XbY")
+  assert.deepEqual(readAll(b),readAll(a))
+  for (const text of ["a😀z","a😃z","a🌃z","","restored"]) {
+    a.transact(() => patchObject(a,"abc",{text}))
+    assert.equal(readAll(a)[0].text,text)
+  }
+})
+
+test("Invalid root entries are rejected, ordinary object deletion is accepted", () => {
+  for (const bad of [null,0,false,""]) {
+    const sender = load()
+    sender.getMap("objects").set("a",bad)
+    assert.throws(() => applyBrowserUpdate(load(),Y.encodeStateAsUpdate(sender)),/Invalid object structure/)
+  }
+  const original = load()
+  original.transact(() => createObject(original,sticky))
+  const copy = load(Y.encodeStateAsUpdate(original))
+  objects(copy).delete("abc")
+  applyBrowserUpdate(original,Y.encodeStateAsUpdate(copy))
+  assert.deepEqual(readAll(original),[])
+})
+
+test("Shared AI undo survives compaction and protects a replacement with the original ID", () => {
+  const doc = load()
+  const edit = parseEdit({job_id:"job",generation:1,create:[sticky,{...sticky,id:"delete-me"}]})
+  const inverse = doc.transact(() => applyEdit(doc,edit))
+  const fresh = load(Y.encodeStateAsUpdate(doc))
+  fresh.transact(() => {
+    objects(fresh).delete("abc")
+    createObject(fresh,sticky)
+    undoEdit(fresh,JSON.parse(JSON.stringify(inverse)))
+  })
+  assert.deepEqual(readAll(fresh),[sticky])
+})
+
+test("Undoing a user's move preserves remote edits and redo converges", () => {
+  const a = load()
+  a.transact(() => createObject(a,sticky))
+  const b = load(Y.encodeStateAsUpdate(a))
+  const undo = new Y.UndoManager(objects(a), {trackedOrigins:new Set([null])})
+  a.transact(() => patchObject(a,"abc",{x:33}))
+  b.transact(() => patchObject(b,"abc",{text:"A collaborator"}))
+  Y.applyUpdate(a,Y.encodeStateAsUpdate(b),"remote")
+  undo.undo()
+  applyBrowserUpdate(b,Y.encodeStateAsUpdate(a))
+  assert.deepEqual(readAll(b),[{...sticky,text:"A collaborator"}])
+  undo.redo()
+  applyBrowserUpdate(b,Y.encodeStateAsUpdate(a))
+  assert.deepEqual(readAll(b),[{...sticky,x:33,text:"A collaborator"}])
+  undo.destroy()
+})
+
 test("Concurrent offline edits to different properties merge", () => {
   const origin = load()
   origin.transact(() => createObject(origin,sticky))

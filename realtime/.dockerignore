@@ -1,5 +1,8 @@
 node_modules
 dist
-.env
+.env*
 tests
 *.log
+
+**/deepseek-key.txt
+**/pascalapiforjudging.txt

@@ -9,6 +9,7 @@ export type Item = Box & {
   text: string
   color?: string
   fontSize?: number
+  stackOrder?: number
   frameId?: string
   from?: string
   to?: string
@@ -38,13 +39,21 @@ export function insert(store: Store, item: Item) {
   store.set(item.id, obj)
 }
 
+function splitsPair(text:string, index:number) {
+  return index > 0 && (text.codePointAt(index-1) ?? 0) > 0xffff
+}
+
 // Patch the edited interval only. Unchanged characters retain their Yjs IDs.
 export function replaceText(text: Y.Text, value: string) {
   const old = text.toString()
   let a = 0
   while (a < old.length && old[a] === value[a]) a++
+  // Y.Text counts UTF-16 code units and replaces split surrogate pairs with U+FFFD.
+  // Expand either boundary that would bisect a non-BMP character.
+  if (splitsPair(old,a) || splitsPair(value,a)) a--
   let z = 0
   while (old.length - z > a && value.length - z > a && old[old.length - z - 1] === value[value.length - z - 1]) z++
+  if (splitsPair(old,old.length-z) || splitsPair(value,value.length-z)) z--
   if (old.length > a + z) text.delete(a, old.length - a - z)
   if (value.length > a + z) text.insert(a, value.slice(a, value.length - z))
 }
@@ -110,7 +119,9 @@ export function hit(r: Item, p: Point, items: Items, zoom: number) {
 // Do not depend on Y.Map insertion order. Concurrent inserts may arrive in different orders.
 export function ordered(items: Items): Item[] {
   const layer = (r: Item) => r.type === 'frame' ? 0 : r.type === 'connector' ? 1 : 2
-  return [...items.values()].sort((a,b) => layer(a) - layer(b) || (a.id < b.id ? -1 : 1))
+  return [...items.values()].sort((a,b) => layer(a) - layer(b)
+    || (a.stackOrder ?? 0) - (b.stackOrder ?? 0)
+    || (a.id < b.id ? -1 : a.id === b.id ? 0 : 1))
 }
 
 export function frameContents(ids: string[], items: Items) {

@@ -128,17 +128,21 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   }
   function undo() { if (canEdit) history.ref.current?.undo() }
   function redo() { if (canEdit) history.ref.current?.redo() }
-  function change(id:string,patch:Partial<Item>) {
+  function change(id:string,patch:Partial<Item>,before?:Item) {
     const r = store.get(id)
     if (!r) return
     for (const [k,v] of Object.entries(patch)) {
+      // A remote writer may have updated another axis since pointer-down.
+      if (before && before[k as keyof Item] === v) continue
       if (v === undefined) r.delete(k)
       else if (r.get(k) !== v) r.set(k,v)
     }
   }
   function add(list:Item[]) {
     if (!canEdit) return
-    commit(()=>list.forEach(r=>insert(store,r)))
+    // Concurrent insertions can tie and are consistently ordered by id.
+    let order = base.reduce((max,r)=>Math.max(max,r.stackOrder ?? 0),0)
+    commit(()=>list.forEach(r=>insert(store,{...r,stackOrder:++order})))
     select(list.map(r=>r.id))
     setTool('select')
   }
@@ -346,10 +350,10 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       add(changes)
       if (['sticky','text'].includes(g.item.type)) beginEdit(changes[0])
     } else if (g.mode==='move') {
-      commit(()=>changes.forEach(({id,x,y})=>change(id,{x,y})))
+      commit(()=>changes.forEach(({id,x,y},i)=>change(id,{x,y},g.original[i])))
     } else if (g.mode==='resize' && dist(g.start,p)*z>1) {
       const {id,x,y,w,h,from,to,type} = changes[0]
-      commit(()=>change(id,type==='connector'?{x,y,w,h,from,to}:{x,y,w,h}))
+      commit(()=>change(id,type==='connector'?{x,y,w,h,from,to}:{x,y,w,h},g.original))
     }
   }
 

@@ -3,9 +3,11 @@ import os
 import re
 
 import httpx
+import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException
 
 from accounts import eval_enabled
+from db import engine, jobs
 from security import EDIT, OWNER, UserID, authorize
 
 router = APIRouter(prefix="/api/boards/{board_id}")
@@ -97,7 +99,15 @@ async def restore(board_id: str, version_id: str, user_id: UserID):
 @router.get("/ai")
 async def operations(board_id: str, user_id: UserID):
     await authorize(board_id, user_id, EDIT)
-    return await realtime(board_id, "ai")
+    result = await realtime(board_id, "ai")
+    if result["operations"]:
+        async with engine.connect() as conn:
+            rows = await conn.execute(sa.select(jobs.c.id, jobs.c.kind, jobs.c.created_at)
+                                      .where(jobs.c.board_id == board_id))
+            labels = {row.id: {"kind": row.kind, "created_at": row.created_at} for row in rows}
+        for op in result["operations"]:
+            op.update(labels.get(op["operation_id"], {}))
+    return result
 
 
 @router.post("/ai/undo")

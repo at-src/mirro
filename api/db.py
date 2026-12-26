@@ -77,6 +77,16 @@ jobs = sa.Table(
     sa.Index("job_queue", "status", "updated_at"), sa.Index("job_board", "board_id", "created_at"),
 )
 
+# Never cascade-delete spend when a board or user is removed.
+usage = sa.Table(
+    "deepseek_usage", schema, pk(), string("job_id"), string("kind"),
+    sa.Column("reserved_nusd", sa.BigInteger, nullable=False),
+    sa.Column("estimate_nusd", sa.BigInteger), sa.Column("peak_nusd", sa.BigInteger),
+    sa.Column("input_tokens", sa.Integer), sa.Column("cached_tokens", sa.Integer),
+    sa.Column("output_tokens", sa.Integer), sa.Column("balance_before", sa.Numeric(16, 9)),
+    sa.Column("http_status", sa.Integer), timestamp(),
+)
+
 database_url = os.environ.get("DATABASE_URL", "postgresql://localhost/mirro")
 engine = create_async_engine(
     database_url.replace("postgresql://", "postgresql+asyncpg://", 1),

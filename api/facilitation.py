@@ -1,5 +1,6 @@
 """Persist requests before dispatch. Worker recovery republishes overdue requests."""
 import os
+import time
 from typing import Literal
 
 import httpx
@@ -19,6 +20,7 @@ queue = Redis.from_url(
     decode_responses=True, socket_connect_timeout=2, socket_timeout=5,
 )
 STREAM = "mirro:ai"
+PASCAL_BASE = "https://api.pascalai.tech/v1"
 GROUP = "workers"
 job_fields = [jobs.c.id, jobs.c.kind, jobs.c.status, jobs.c.progress, jobs.c.error, jobs.c.result]
 
@@ -33,12 +35,15 @@ class Request(BaseModel):
 
 async def quota(user_id):
     try:
-        key = f"mirro:ai:requests:{user_id}"
+        minute = int(time.time()) // 60
+        key = f"mirro:ai:requests:{minute}:{user_id}"
         async with queue.pipeline() as commands:
-            count, _ = await commands.incr(key).expire(key, 60).execute()
+            count, _, total, _ = await commands.incr(key).expire(key, 65).incr(
+                f"mirro:ai:total:{minute}"
+            ).expire(f"mirro:ai:total:{minute}", 65).execute()
     except RedisError:
         raise HTTPException(503, "Job service unavailable")
-    if count > 12:
+    if count > 12 or total > 40:
         raise HTTPException(429, "Too many requests. Try again in one minute.")
 
 
@@ -87,13 +92,13 @@ async def transcribe(board_id: str, user_id: UserID, file: UploadFile):
     audio = await file.read(10_000_001)
     if not audio or len(audio) > 10_000_000:
         raise HTTPException(422, "Record a clip up to 10 MB")
-    base = os.getenv("PASCAL_BASE_URL", "https://api.pascalai.tech/v1").rstrip("/")
+    base = PASCAL_BASE
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
             response = await client.post(
                 base + "/audio/transcriptions", headers={"Authorization": f"Bearer {key}"},
-                files={"file": (file.filename or "voice.webm", audio, file.content_type or "audio/webm")},
-                data={"model": os.getenv("PASCAL_MODEL", "whisper-1"), "response_format": "json"},
+                files={"file": ("voice.mp4" if file.content_type == "audio/mp4" else "voice.webm", audio, file.content_type or "audio/webm")},
+                data={"model": os.getenv("PASCAL_MODEL", "whisper-large-v3-turbo"), "response_format": "json"},
             )
             response.raise_for_status()
             text = response.json()["text"].strip()

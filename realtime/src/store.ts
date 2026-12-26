@@ -3,10 +3,7 @@ import { Pool, type PoolClient } from "pg"
 import * as Y from "yjs"
 import { objects, Fault, type Inverse } from "./document.js"
 
-// The lock also serializes DDL when two replicas start simultaneously.
 const schema = `
-BEGIN;
-SELECT pg_advisory_xact_lock(896758493);
 CREATE TABLE IF NOT EXISTS rt_boards (
   board_id text PRIMARY KEY,
   generation int NOT NULL DEFAULT 1,
@@ -36,8 +33,7 @@ CREATE TABLE IF NOT EXISTS rt_ai (
   undone boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY(board_id, generation, operation_id)
-);
-COMMIT;`
+);`
 
 type Head = { generation: number; seq: number; checkpoint: number }
 export type Notice = { board: string; generation: number; seq: number; delta?: Uint8Array }

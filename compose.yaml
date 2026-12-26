@@ -44,8 +44,7 @@ services:
     environment:
       <<: *api
       PASCAL_API_KEY: ${PASCAL_API_KEY:-}
-      PASCAL_BASE_URL: ${PASCAL_BASE_URL:-https://api.pascalai.tech/v1}
-      PASCAL_MODEL: ${PASCAL_MODEL:-whisper-1}
+      PASCAL_MODEL: ${PASCAL_MODEL:-whisper-large-v3-turbo}
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -61,10 +60,8 @@ services:
     command: python worker.py
     environment:
       <<: *api
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
-      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
-      OPENAI_RESPONSE_FORMAT: ${OPENAI_RESPONSE_FORMAT:-json_schema}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BUDGET_USD: ${DEEPSEEK_BUDGET_USD:-0.30}
     depends_on:
       - realtime
   web:

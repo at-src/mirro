@@ -11,17 +11,17 @@ Local checks performed on 26 December 2026. See [the benchmark](benchmark.md) fo
 | Concurrency | realtime/tests/integration.test.ts | Ten simultaneous editing sockets across replicas, plus concurrent API writes. Authorization was stubbed in this test |
 | Offline | Both browser suites | Offline edit absent on server until reconnect, online and offline edits merged, cached template reopened without network |
 | Persistence | Realtime integration and live.mjs | Reconstruction, compaction, saved version restore and generation switch passed |
-| Performance | web/tests/benchmark.mjs | Five fresh contexts with warm local services under two seconds |
-| AI and voice | api/test_pipeline.py | The four text operations, shared reversal for the three canvas actions and transcription request contract passed using loopback provider responses |
+| Performance | web/tests/benchmark.mjs | Five initial and three regression runs under two seconds with warm local services |
+| AI and voice | api/test_pipeline.py | Loopback tests plus [paid browser checks](providers.md) for the four text features, shared undo and voice transcription |
 | Recovery | api/test_worker.py | Reclaimed an artificially aged pending job and checked replay behavior |
-| Engineering | TypeScript builds, API and realtime suites | Seven Python tests and four realtime tests passed. The Compose file parsed as YAML |
+| Engineering | TypeScript builds, API and realtime suites | Ten Python tests and nine realtime tests passed. The Compose file parsed as YAML |
 
 Local browser polling delivers threads and inbox entries within seconds. Alert counts are independent of the ephemeral cursor channel. The previous generation download exports local JSON for inspection. It is not an automatic import or merge.
 
 ## Remaining before submission
 
 - Run Docker Compose with the actual container engine and validate Caddy. Docker was unavailable on the development machine. GitHub Actions has not run remotely.
-- Supply text model and Pascal credentials in the host environment. Run actual clustering, diagram generation, summary, critique and microphone tests. Check permission denial, job progress and cross-user reversal with the live model. No provider quality claims are based on fixtures.
+- Configure the approved deployment environment separately and repeat live checks on the public HTTPS origin. Keep local credentials private. The browser test used a synthetic microphone input. Test physical microphone permissions on the judging browser.
 - Confirm the host and public HTTPS address before provisioning or deployment. Test WSS, role revocation, reconnect and redirects through the real gateway.
 - Back up the host before changes. A logical PostgreSQL backup can be captured with `docker compose exec -T db pg_dump -U mirro -Fc mirro > mirro.dump` from a Linux shell outside the repository. Test restoration into a separate empty database before relying on it. Preserve Redis data for pending work.
 - With approval, create the public repository after the brief unlock time, push the reviewed commit, and check repository visibility when signed out. Do not include environment files.

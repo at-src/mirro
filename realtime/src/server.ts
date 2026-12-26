@@ -186,7 +186,9 @@ export async function createRealtime(config: Config) {
     if (!board || !token || !Number.isSafeInteger(generation) || generation < 1) return socket.close(4403)
     let peer: Peer | undefined
     let pending = 0
+    let rejected = false
     const reject = (err: unknown) => {
+      rejected = true
       if (err instanceof Fault && err.status === 409) return socket.close(4409, "Board restored")
       if (err instanceof Fault && err.status === 403) return socket.close(4403, "Access denied")
       console.warn("WebSocket rejected message", err instanceof Error ? err.message : "unknown error")
@@ -207,11 +209,13 @@ export async function createRealtime(config: Config) {
       pending += raw.length
       if (pending > 16 * 1024 * 1024) return socket.close(1013)
       queue = queue.then(async () => {
-        if (peer && socket.readyState === WebSocket.OPEN) await handle(peer, raw)
+        if (peer && !rejected) await handle(peer, raw)
       }).catch(reject).finally(() => { pending -= raw.length })
     })
     socket.on("pong", () => { if (peer) peer.alive = true })
-    socket.on("close", () => { if (peer) leave(peer) })
+    // Closing a tab can finish the network handshake before the per-frame
+    // permission checks complete. Drain already received frames in order.
+    socket.on("close", () => { void queue.then(() => { if (peer) leave(peer) }) })
   })
 
   const reconcile = setInterval(() => {

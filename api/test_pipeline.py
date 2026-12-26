@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+import deepseek
 import facilitation
 import worker
 from main import app
@@ -19,17 +20,26 @@ pytestmark = pytest.mark.skipif(
 
 
 class ModelEndpoint(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.do_POST()
+
     def do_POST(self):
-        body = self.rfile.read(int(self.headers["Content-Length"]))
+        body = self.rfile.read(int(self.headers.get("Content-Length",0)))
         if self.headers.get("Authorization") != "Bearer test-provider":
             return self.send_error(401)
-        if self.path == "/v1/audio/transcriptions":
-            if not all(key in body for key in (b'voice.webm', b'whisper-1', b'response_format')):
+        if self.path == "/user/balance":
+            data = {"is_available":True, "balance_infos":[{"currency":"USD","total_balance":"1.30"}]}
+        elif self.path == "/v1/audio/transcriptions":
+            if not all(key in body for key in (b'voice.webm', b'whisper-large-v3-turbo', b'response_format')):
                 return self.send_error(400)
             data = {"text": "Review cache policy"}
-        elif self.path == "/v1/chat/completions":
+        elif self.path == "/chat/completions":
             request = json.loads(body)
-            kind = request["response_format"]["json_schema"]["name"]
+            assert request["response_format"] == {"type":"json_object"}
+            assert request["thinking"] == {"type":"disabled"}
+            assert request["model"] == "deepseek-flash"
+            kind = request["messages"][0]["content"].split(": ")[1].split(".")[0]
+            assert request["max_tokens"] == deepseek.MAX_OUTPUT[kind]
             output = {
                 "cluster": {"themes": [{"title": "Planning", "notes": [0, 1]}]},
                 "diagram": {"nodes": [
@@ -39,7 +49,7 @@ class ModelEndpoint(BaseHTTPRequestHandler):
                 "summary": {"overview": "Plan", "actions": ["Review"]},
                 "critique": {"suggestions": [{"item": 0, "comment": "Consider retry limits"}]},
             }[kind]
-            data = {"choices": [{"message": {"content": json.dumps(output)}}]}
+            data = {"usage":{"prompt_tokens":150,"completion_tokens":24,"prompt_cache_hit_tokens":12},"choices": [{"message": {"content": json.dumps(output)}}]}
         else:
             return self.send_error(404)
         self.send_response(200)
@@ -56,11 +66,12 @@ def server(monkeypatch):
         stream = f"mirro:test:{uuid4()}"
         for module in (worker, facilitation):
             monkeypatch.setattr(module, "STREAM", stream)
-        for key in ("OPENAI", "PASCAL"):
+        base = f"http://127.0.0.1:{http.server_port}"
+        monkeypatch.setattr(deepseek, "BASE", base)
+        monkeypatch.setattr(facilitation, "PASCAL_BASE", base + "/v1")
+        for key in ("DEEPSEEK", "PASCAL"):
             monkeypatch.setenv(key + "_API_KEY", "test-provider")
-            monkeypatch.setenv(key + "_BASE_URL", f"http://127.0.0.1:{http.server_port}/v1")
-        monkeypatch.setenv("OPENAI_RESPONSE_FORMAT", "json_schema")
-        monkeypatch.setenv("PASCAL_MODEL", "whisper-1")
+        monkeypatch.setenv("PASCAL_MODEL", "whisper-large-v3-turbo")
         monkeypatch.setenv("ENABLE_EVAL", "true")
         try:
             with TestClient(app) as api:
@@ -112,6 +123,9 @@ def test_pipeline(server):
             assert len(rows) == 1 and rows[0]["ai"] and rows[0]["object_id"] in ids
         else:
             payload = {"operation_id": finished["result"]["operation_id"]}
+            operations = server.get(base + "/ai", headers=editor).json()["operations"]
+            assert operations[0]["operation_id"] == payload["operation_id"]
+            assert operations[0]["kind"] == kind
             assert server.post(base + "/ai/undo", headers=viewer, json=payload).status_code == 403
             assert server.post(base + "/ai/undo", headers=editor, json=payload).is_success
             assert sorted(objects(), key=lambda o: o["x"]) == before

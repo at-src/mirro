@@ -38,3 +38,15 @@ The following run began on 2026-12-26 at 05:38:35 UTC using the in-page observer
 | 5 | 941 | 996 | 129.3 | 13.9 | 386 / 388 |
 
 Median draw was **878 ms**. Median after-paint time was **926 ms**. All five in-page after-paint measurements were below two seconds locally. Re-run on the deployed origin before reporting deployment performance.
+
+## Regression run after provider integration
+
+On 26 December 2026 at 06:58 UTC the same local machine, Chrome and build workflow created a new 2,000-object board through six concurrent writers in 32.279 seconds. The API population time is separate from opening the board.
+
+| Trial | Draw (ms) | Two-frame estimate (ms) | Pan callbacks/s | P95 frame interval (ms) |
+|---|---:|---:|---:|---:|
+| 1 | 817 | 1,712 | 134.3 | 13.8 |
+| 2 | 681 | 715 | 138.7 | 7.1 |
+| 3 | 716 | 745 | 144.0 | 7.1 |
+
+Median draw was 716 ms. The two-frame estimate ranged from 715 to 1,712 ms. The first trial leaves little margin for additional network latency. These results describe a fresh browser with warm local services.

@@ -39,7 +39,7 @@ def test_cluster_requires_unique_coverage():
 def test_async_facilitator(monkeypatch):
     if not (os.getenv("DATABASE_URL", "").endswith("_test") and os.getenv("REDIS_URL")):
         pytest.skip("set test database ending in _test and REDIS_URL")
-    monkeypatch.setenv("OPENAI_API_KEY", "test-no-network")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-no-network")
     monkeypatch.setenv("JWT_SECRET", "a" * 32)
     monkeypatch.setenv("INTERNAL_SECRET", "test-internal")
     monkeypatch.setenv("ENABLE_EVAL", "true")

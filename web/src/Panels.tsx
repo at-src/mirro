@@ -70,8 +70,8 @@ export function Discussion({
     return (
       <div key={c.id} className="comment">
         <div className="row">
-          <Avatar name={c.name} />
-          <b>{c.name}</b>
+          <Avatar name={c.ai ? "Facilitator" : c.name} />
+          <b>{c.ai ? "AI Facilitator" : c.name}</b>
           <small className="push">
             {new Date(c.created_at).toLocaleDateString()}
           </small>
@@ -441,7 +441,12 @@ export function Facilitator({
     !!id,
   );
   const ops = useData<{
-    operations: { operation_id: string; undone: boolean }[];
+    operations: {
+      operation_id: string;
+      undone: boolean;
+      kind?: string;
+      created_at?: string;
+    }[];
   }>(prefix + "/ai", 4000);
   const sticky = selected.filter(
     (s) =>
@@ -552,7 +557,11 @@ export function Facilitator({
           }
         >
           <Undo2 />
-          {o.undone ? "Undone" : "Undo AI edit"} · {o.operation_id.slice(0, 6)}
+          {o.undone ? "Undone" : "Undo AI edit"} ·{" "}
+          {o.kind ?? o.operation_id.slice(0, 6)}
+          {o.created_at && (
+            <small>{new Date(o.created_at).toLocaleTimeString()}</small>
+          )}
         </button>
       ))}
     </>
