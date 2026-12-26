@@ -378,6 +378,25 @@ button.active,
   padding-top: 20px;
   border-top: 1px solid var(--line);
 }
+.logout {
+  position: relative;
+  white-space: nowrap;
+}
+.logout span {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  right: 0;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: white;
+  font-size: 12px;
+  pointer-events: none;
+  visibility: hidden;
+}
+.logout:is(:hover, :focus-visible) span {
+  visibility: visible;
+}
 .dashbody {
   flex: 1;
   min-width: 0;

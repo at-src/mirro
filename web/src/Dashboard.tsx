@@ -146,6 +146,24 @@ export function Mini({ kind }: { kind: string }) {
     </div>
   );
 }
+function LogoutButton({ mobile = false }: { mobile?: boolean }) {
+  return (
+    <button
+      className={mobile ? "mobile logout" : "push logout"}
+      aria-label="Log out"
+      onClick={logout}
+    >
+      {mobile ? (
+        "Log out"
+      ) : (
+        <>
+          <LogOut />
+          <span aria-hidden="true">Log out</span>
+        </>
+      )}
+    </button>
+  );
+}
 export default function Dashboard({ user }: { user: User }) {
   const [filter, setFilter] = useState("");
   const [workspace, setWorkspace] = useState("");
@@ -215,9 +233,7 @@ export default function Dashboard({ user }: { user: User }) {
         <div className="user row">
           <Avatar name={user.name} />
           <b>{user.name}</b>
-          <button title="Sign out" className="push" onClick={logout}>
-            <LogOut />
-          </button>
+          <LogoutButton />
         </div>
       </aside>
       <section className="dashbody">
@@ -233,9 +249,7 @@ export default function Dashboard({ user }: { user: User }) {
             />
           </div>
           <Inbox />
-          <button className="mobile" onClick={logout}>
-            <LogOut />
-          </button>
+          <LogoutButton mobile />
         </header>
         <article>
           <div className="row">

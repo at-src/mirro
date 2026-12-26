@@ -35,7 +35,12 @@ try {
   await button(owner, "New board").waitFor();
   owner.off("request", track);
   assert.deepEqual(redundant, []);
-  await owner.locator('.sidebar [title="Sign out"]').click();
+  const logout = button(owner, "Log out");
+  await logout.hover();
+  await expect(logout.locator("span")).toBeVisible();
+  await owner.mouse.move(0, 0);
+  await expect(logout.locator("span")).toBeHidden();
+  await logout.click();
   await owner.getByLabel("Email").fill(account.email);
   await owner.getByLabel("Password").fill(account.password);
   owner.on("request", track);
