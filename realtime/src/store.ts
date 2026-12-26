@@ -126,6 +126,16 @@ export class Store {
   constructor(private pool: Pool, private notify: Sink, private compactEvery = 128) {}
   async init() { await this.configure(true) }
 
+  // The browser needs a generation to choose its IndexedDB namespace.
+  // A socket may land on another replica, so avoid replaying the whole
+  // document here. The socket checks again under the board lock at join.
+  async generation(board: string): Promise<number> {
+    if (this.closed) throw new Fault(503, "Realtime service shutting down")
+    const {rows} = await this.pool.query<{generation:number}>(
+      "SELECT generation FROM rt_boards WHERE board_id=$1", [board])
+    return rows[0]?.generation ?? 1
+  }
+
   // Startup order is arbitrary. Attach the FK as soon as FastAPI's table
   // exists. NOT VALID enforces new rows without deleting legacy orphan data.
   private async configure(initial: boolean) {

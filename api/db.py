@@ -96,7 +96,7 @@ usage = sa.Table(
 database_url = os.environ.get("DATABASE_URL", "postgresql://localhost/mirro")
 engine = create_async_engine(
     database_url.replace("postgresql://", "postgresql+asyncpg://", 1),
-    pool_pre_ping=True, pool_size=10, max_overflow=15,
+    pool_pre_ping=True, pool_use_lifo=True, pool_size=10, max_overflow=15,
 )
 
 

@@ -105,6 +105,8 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
     return {doc,ws,presence}
   }
 
+  assert.deepEqual(await request(a,"state"),{generation:1})
+  assert.equal((await db.query("SELECT * FROM rt_boards")).rowCount,0)
   const sticky = {type:"sticky",x:40,y:50,w:160,h:160,text:"initial"}
   const {id} = await request(a,"objects",sticky)
   const {doc,ws,presence} = await connect(b,"editor")
@@ -218,6 +220,7 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   const closed = once(ws,"close")
   const restore = await request(a,"versions/"+version+"/restore",{})
   assert.equal(restore.generation,2)
+  assert.deepEqual(await request(b,"state"),{generation:2})
   assert.equal((await closed)[0],4409)
   assert.equal((await request(b,"objects")).objects.length,2)
   assert.deepEqual((await request(b,"ai")).operations,[])

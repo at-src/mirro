@@ -8,8 +8,6 @@ async function dispatch(tx: Transaction, method: string, resource: string, id: s
   const doc = tx.doc
   if (action) {
     if (resource === "versions" && method === "POST" && action === "restore" && id) return tx.restore(id)
-  } else if (resource === "state" && method === "GET" && !id) {
-    return { generation: tx.generation }
   } else if (resource === "objects") {
     if (method === "GET" && !id) return { objects: readAll(doc), generation: tx.generation, revision: tx.revision }
     if (method === "GET" && id) {
@@ -80,6 +78,9 @@ export function router(store: Store, secret: string, instance: string) {
       const matched = /^\/internal\/boards\/([\w-]{1,128})\/(\w+)(?:\/([\w-]{1,128}))?(?:\/(\w+))?$/.exec(path)
       if (!matched) throw new Fault(404, "Unknown route")
       const [, board, resource, id, action] = matched
+      if (resource === "state" && req.method === "GET" && !id) {
+        return res.end(JSON.stringify({generation: await store.generation(board)}))
+      }
       const body = await readBody(req)
       const result = await store.run(board, tx => dispatch(tx, req.method!, resource, id, action, body))
       res.end(JSON.stringify(result))
