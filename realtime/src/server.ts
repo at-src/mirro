@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { Pool } from "pg"
 import { Redis } from "ioredis"
 import { WebSocket, WebSocketServer } from "ws"
+import { z } from "zod"
 import * as Y from "yjs"
 import * as enc from "lib0/encoding"
 import * as dec from "lib0/decoding"
@@ -13,14 +14,17 @@ import { applyBrowserUpdate, Fault } from "./document.js"
 import { router } from "./routes.js"
 
 type Config = { database: string, redis: string, api: string, secret: string, compactEvery?: number }
-type Principal = { role: string; user: { id: string; name: string } }
+const principalSchema = z.object({
+  role: z.enum(["owner","editor","commenter","viewer"]),
+  user: z.object({ id: z.string().min(1), name: z.string().min(1) })
+})
+type Principal = z.infer<typeof principalSchema>
 type Peer = {
   socket: WebSocket, token: string, board: string, generation: number,
   principal: Principal, alive: boolean, clientId?: number,
 }
 type Room = { peers: Set<Peer>; presence: awareness.Awareness }
 
-const topic = "mirro:realtime:v1"
 const writer = (principal: Principal) => ["owner", "editor"].includes(principal.role)
 function send(socket: WebSocket, bytes: Uint8Array) {
   if (socket.readyState !== WebSocket.OPEN) return
@@ -41,7 +45,9 @@ function relayPresence(peer: Peer, state: awareness.Awareness, bytes: Uint8Array
   if (bytes.length > 8192 || dec.readVarUint(input) !== 1) return
   const id = dec.readVarUint(input)
   const clock = dec.readVarUint(input)
+  if (id > 0xffffffff || clock > Number.MAX_SAFE_INTEGER - 1) return
   const raw = JSON.parse(dec.readVarString(input))
+  if (raw !== null && typeof raw !== "object") return
   if (peer.clientId === undefined && !state.states.has(id)) peer.clientId = id
   if (peer.clientId !== id) return
   const value = raw && {
@@ -59,11 +65,18 @@ function relayPresence(peer: Peer, state: awareness.Awareness, bytes: Uint8Array
 
 export async function createRealtime(config: Config) {
   if (!config.secret) throw new Error("INTERNAL_SECRET is required")
+  if (!config.database) throw new Error("DATABASE_URL is required")
   const instance = randomUUID()
   const rooms = new Map<string, Room>()
-  const pool = new Pool({ connectionString: config.database, connectionTimeoutMillis: 5000 })
+  const drains = new Set<Promise<void>>()
+  const pool = new Pool({
+    connectionString: config.database, connectionTimeoutMillis: 5000,
+    statement_timeout: 15000, idle_in_transaction_session_timeout: 20000,
+  })
   pool.on("error", error => console.error("Idle database connection closed", error.message))
-  const pub = new Redis(config.redis, { enableOfflineQueue:false })
+  // Redis Pub/Sub spans logical databases. Scope the channel to the DB.
+  const topic = "mirro:realtime:v1:" + (new URL(config.redis).pathname.slice(1) || "0")
+  const pub = new Redis(config.redis, { lazyConnect:true, enableOfflineQueue:false })
   // Subscribe after INFO/SELECT have finished. An early SUBSCRIBE on a
   // connecting client can put its startup checks into subscriber mode.
   const sub = new Redis(config.redis, { lazyConnect:true, autoResubscribe:false })
@@ -87,7 +100,8 @@ export async function createRealtime(config: Config) {
     if (local) publish({ board, generation, seq })
   }
   const store = new Store(pool, notice, config.compactEvery)
-  await store.init()
+  try { await store.init() }
+  catch (error) { await store.close(); throw error }
   const server = createServer(router(store, config.secret, instance))
   const ws = new WebSocketServer({ server, maxPayload: 8 * 1024 * 1024, perMessageDeflate:false })
   const failed = (error: unknown) => console.error("Reconciliation failed", error)
@@ -101,10 +115,13 @@ export async function createRealtime(config: Config) {
       } else if (data.query) {
         const ids = [...room.peers].flatMap(p => p.clientId === undefined ? [] : [p.clientId])
         if (ids.length) publish({ board:data.board, awareness: Buffer.from(awareness.encodeAwarenessUpdate(room.presence, ids)).toString("base64") })
-      } else void store.refresh(data.board, data).catch(failed)
+      } else if (Number.isInteger(data.generation) && Number.isInteger(data.seq)) {
+        void store.refresh(data.board, data).catch(failed)
+      }
     } catch (err) { failed(err) }
   })
   sub.on("ready", () => { void sub.subscribe(topic).catch(failed) })
+  void pub.connect().catch(failed)
   void sub.connect().catch(failed)
 
   function join(peer: Peer) {
@@ -146,8 +163,13 @@ export async function createRealtime(config: Config) {
       headers: { Authorization: "Bearer " + token, "X-Internal-Secret":config.secret },
       signal: AbortSignal.timeout(6000),
     })
-    if (!response.ok) throw new Fault(response.status >= 500 ? 503 : 403, "Access denied")
-    return await response.json() as Principal
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Fault(response.status >= 500 ? 503 : 403, "Access denied")
+    }
+    const parsed = principalSchema.safeParse(await response.json())
+    if (!parsed.success) throw new Fault(403, "Invalid identity")
+    return parsed.data
   }
 
   async function handle(peer: Peer, message: Uint8Array) {
@@ -155,7 +177,8 @@ export async function createRealtime(config: Config) {
     if (!room || !room.peers.has(peer)) return
     const input = dec.createDecoder(message)
     const type = dec.readVarUint(input)
-    if (type === 1) return relayPresence(peer, room.presence, dec.readVarUint8Array(input))
+    if (type === 1 && peer.socket.readyState === WebSocket.OPEN)
+      return relayPresence(peer, room.presence, dec.readVarUint8Array(input))
     if (type === 3) {
       send(peer.socket, presencePacket(awareness.encodeAwarenessUpdate(room.presence, [...room.presence.states.keys()])))
       return
@@ -170,9 +193,23 @@ export async function createRealtime(config: Config) {
     } else if (step === sync.messageYjsSyncStep2 || step === sync.messageYjsUpdate) {
       // Both Step2 and Update carry writable state. Never call readSyncMessage
       // indiscriminately on a socket that is allowed only to read.
-      if (!writer(peer.principal) || !writer(await access(peer.board, peer.token))) throw new Fault(403, "Read-only")
+      if (!writer(peer.principal)) throw new Fault(403, "Read-only")
+      const current = await access(peer.board, peer.token)
+      if (!writer(current) || current.user.id !== peer.principal.user.id) throw new Fault(403, "Read-only")
       const update = dec.readVarUint8Array(input)
-      await store.run(peer.board, tx => applyBrowserUpdate(tx.doc, update), peer.generation)
+      try {
+        await store.run(peer.board, tx => {
+          tx.resetOnError = true
+          applyBrowserUpdate(tx.doc, update)
+        }, peer.generation)
+      } catch (err) {
+        if (!(err instanceof Fault) || err.status !== 428) throw err
+        // A local edit may arrive before a reconnecting client's offline
+        // dependencies. Recover through the provider's standard diff handshake.
+        await store.run(peer.board, tx => {
+          send(peer.socket, packet(0, out => sync.writeSyncStep1(out, tx.doc)))
+        }, peer.generation)
+      }
     }
   }
 
@@ -183,14 +220,17 @@ export async function createRealtime(config: Config) {
     const board = /^\/ws\/([\w-]{1,128})$/.exec(url.pathname)?.[1]
     const token = url.searchParams.get("token")
     const generation = Number(url.searchParams.get("generation"))
-    if (!board || !token || !Number.isSafeInteger(generation) || generation < 1) return socket.close(4403)
+    if (!board || !token || token.length > 8192 || !Number.isSafeInteger(generation) || generation < 1) return socket.close(4403)
     let peer: Peer | undefined
     let pending = 0
+    let frames = 0
     let rejected = false
     const reject = (err: unknown) => {
       rejected = true
       if (err instanceof Fault && err.status === 409) return socket.close(4409, "Board restored")
-      if (err instanceof Fault && err.status === 403) return socket.close(4403, "Access denied")
+      if (err instanceof Fault && [403,404].includes(err.status)) return socket.close(4403, "Access denied")
+      if (err instanceof z.ZodError || (err instanceof Fault && err.status === 422))
+        return socket.close(4400, "Invalid board update")
       console.warn("WebSocket rejected message", err instanceof Error ? err.message : "unknown error")
       socket.close(1011, "Synchronization failed")
     }
@@ -205,45 +245,59 @@ export async function createRealtime(config: Config) {
       }, generation)
     })().catch(reject)
     socket.on("message", (raw, binary) => {
-      if (!binary || !(raw instanceof Buffer)) return socket.close(1003)
+      if (!binary || !(raw instanceof Buffer) || !raw.length) return socket.close(1003)
       pending += raw.length
-      if (pending > 16 * 1024 * 1024) return socket.close(1013)
+      if (++frames > 1024 || pending > 16 * 1024 * 1024) return socket.close(1013)
       queue = queue.then(async () => {
         if (peer && !rejected) await handle(peer, raw)
-      }).catch(reject).finally(() => { pending -= raw.length })
+      }).catch(reject).finally(() => { pending -= raw.length; frames-- })
     })
     socket.on("pong", () => { if (peer) peer.alive = true })
     // Closing a tab can finish the network handshake before the per-frame
     // permission checks complete. Drain already received frames in order.
-    socket.on("close", () => { void queue.then(() => { if (peer) leave(peer) }) })
+    const drained = new Promise<void>(resolve => {
+      socket.on("close", () => {
+        void queue.then(() => { if (peer) leave(peer) }).finally(resolve)
+      })
+    })
+    drains.add(drained)
+    void drained.then(() => drains.delete(drained))
   })
 
   const reconcile = setInterval(() => {
-    for (const id of rooms.keys()) void store.refresh(id).catch(failed)
+    void store.ensureLinked().catch(failed)
+    for (const [id, room] of rooms) void store.refresh(id).catch(error => {
+      if (error instanceof Fault && error.status === 404) {
+        for (const peer of room.peers) peer.socket.close(4403, "Board unavailable")
+      } else failed(error)
+    })
     store.prune()
   }, 3000)
   const heartbeat = setInterval(() => {
     for (const room of rooms.values()) for (const peer of room.peers) {
+      if (peer.socket.readyState !== WebSocket.OPEN) continue
       if (!peer.alive) { peer.socket.terminate(); continue }
       peer.alive = false
       peer.socket.ping()
       void access(peer.board, peer.token).then(({role}) => {
         if (peer.principal.role !== role) peer.socket.close(4403, "Permissions changed")
-      }).catch(() => peer.socket.close(4403))
+      }).catch(err => peer.socket.close(err instanceof Fault && err.status === 403 ? 4403 : 1011))
     }
   }, 15000)
 
-  return {
-    server, instance,
-    async close() {
-      clearInterval(heartbeat)
-      clearInterval(reconcile)
-      sub.disconnect()
-      pub.disconnect()
-      for (const socket of ws.clients) socket.terminate()
-      ws.close()
-      await new Promise<void>(resolve => server.close(() => resolve()))
-      await store.close()
-    }
+  let shutdown: Promise<void> | undefined
+  async function stop() {
+    clearInterval(heartbeat)
+    clearInterval(reconcile)
+    sub.disconnect()
+    const closed = new Promise<void>(resolve => server.close(() => resolve()))
+    ws.close()
+    for (const socket of ws.clients) socket.terminate()
+    // Keep PostgreSQL and the publisher alive until accepted requests,
+    // including those still waiting for authorization, finish draining.
+    await Promise.all([closed, ...drains])
+    await store.close()
+    pub.disconnect()
   }
+  return { server, instance, close: () => shutdown ??= stop() }
 }

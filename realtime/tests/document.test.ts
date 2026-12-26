@@ -6,6 +6,33 @@ import { load } from "../src/store.js"
 
 const sticky = { id:"abc",type:"sticky",x:1,y:2,w:180,h:160,text:"Draft" }
 
+test("a delta on a 2,000-object board inspects only its changed object", () => {
+  const client = load()
+  client.transact(()=>{
+    for(let i=0;i<2000;i++) createObject(client,{...sticky,id:"n"+i})
+  })
+  const server = load(Y.encodeStateAsUpdate(client))
+  const entries = objects(server)
+  const before = Y.encodeStateVector(server)
+  // Guard the public enumeration APIs, independent of host speed or load.
+  const unexpected = () => { throw new Error("whole-board iteration") }
+  entries.entries = entries.keys = entries.values = entries.forEach = entries.toJSON = unexpected
+  entries[Symbol.iterator] = unexpected
+  client.transact(()=>patchObject(client,"n1000",{x:32}))
+  applyBrowserUpdate(server,Y.encodeStateAsUpdate(client,before))
+  assert.equal(entries.get("n1000")?.get("x"),32)
+})
+
+test("the wire schema validates styling and IDs as well as coordinates", () => {
+  const client = load()
+  client.transact(()=>createObject(client,sticky))
+  const bad = {fontSize:"not a number"}
+  assert.throws(()=>patchObject(client,"abc",bad))
+  assert.throws(()=>patchObject(client,"abc",{id:"another"}))
+  objects(client).get("abc")!.set("fontSize",bad.fontSize)
+  assert.throws(()=>applyBrowserUpdate(load(),Y.encodeStateAsUpdate(client)))
+})
+
 test("Shared undo detaches retained text and protects human connector endpoints", () => {
   const doc = load()
   const edit = parseEdit({job_id:"summary",generation:1,create:[

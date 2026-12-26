@@ -35,8 +35,9 @@ CREATE TABLE IF NOT EXISTS rt_ai (
   PRIMARY KEY(board_id, generation, operation_id)
 );`
 
-type Head = { generation: number; seq: number; checkpoint: number }
-export type Notice = { board: string; generation: number; seq: number; delta?: Uint8Array }
+type Revision = { generation: number; seq: number }
+type Head = Revision & { checkpoint: number }
+export type Notice = Revision & { board: string; delta?: Uint8Array }
 type Sink = (notice: Notice, local: boolean) => void
 
 export function load(bytes?: Uint8Array) {
@@ -53,6 +54,7 @@ class Cache {
   touched = Date.now()
   pending = 0
   queue = Promise.resolve()
+  refresh?: Promise<void>
   replace(doc: Y.Doc, head: Head) {
     this.doc.destroy()
     this.doc = doc
@@ -62,7 +64,9 @@ class Cache {
 }
 
 export class Transaction {
-  constructor(private db: PoolClient, readonly board: string, readonly generation: number, readonly doc: Y.Doc) {}
+  constructor(private db: PoolClient, readonly board: string, readonly generation: number, readonly revision: number, readonly doc: Y.Doc) {}
+  // Invalid browser bytes can change internal Yjs state without a visible event.
+  resetOnError = false
   restoreBytes?: Buffer
 
   async saveVersion(name: string, bytes = Y.encodeStateAsUpdate(this.doc)) {
@@ -116,19 +120,40 @@ export class Transaction {
 
 export class Store {
   private caches = new Map<string, Cache>()
+  private linked = false
+  private linking?: Promise<void>
+  private closed = false
   constructor(private pool: Pool, private notify: Sink, private compactEvery = 128) {}
-  async init() {
+  async init() { await this.configure(true) }
+
+  // Startup order is arbitrary. Attach the FK as soon as FastAPI's table
+  // exists. NOT VALID enforces new rows without deleting legacy orphan data.
+  private async configure(initial: boolean) {
     // Both replicas can boot on an empty database at the same time.
     const db = await this.pool.connect()
     try {
       await db.query("BEGIN")
       await db.query("SELECT pg_advisory_xact_lock(56007125)")
-      await db.query(schema)
+      if (initial) await db.query(schema)
+      const { rows: [state] } = await db.query(`
+        SELECT to_regclass('boards') IS NOT NULL AS ready,
+          EXISTS(SELECT FROM pg_constraint
+            WHERE conrelid='rt_boards'::regclass AND conname='rt_board_owner') AS installed`)
+      if (state.ready && !state.installed) {
+        await db.query(`ALTER TABLE rt_boards ADD CONSTRAINT rt_board_owner
+          FOREIGN KEY(board_id) REFERENCES boards(id) ON DELETE CASCADE NOT VALID`)
+      }
       await db.query("COMMIT")
+      this.linked = state.ready
     } catch (error) {
-      await db.query("ROLLBACK")
+      await db.query("ROLLBACK").catch(() => {})
       throw error
     } finally { db.release() }
+  }
+
+  ensureLinked() {
+    if (this.linked || this.closed) return Promise.resolve()
+    return this.linking ??= this.configure(false).finally(() => { this.linking = undefined })
   }
 
   prune() {
@@ -141,6 +166,8 @@ export class Store {
   }
 
   async close() {
+    this.closed = true
+    await this.linking?.catch(() => {})
     await Promise.all([...this.caches.values()].map(c => c.queue))
     for (const c of this.caches.values()) c.doc.destroy()
     await this.pool.end()
@@ -150,6 +177,7 @@ export class Store {
   // Across replicas the board row lock linearizes API reads, persistence,
   // compaction and restoration. Yjs still merges concurrent offline changes.
   run<T>(board: string, fn: (tx: Transaction) => T | Promise<T>, expected?: number): Promise<T> {
+    if (this.closed) return Promise.reject(new Fault(503, "Realtime service shutting down"))
     let cache = this.caches.get(board)
     if (!cache) {
       cache = new Cache()
@@ -164,10 +192,21 @@ export class Store {
     return result
   }
 
-  async refresh(board: string, hint?: Head) {
+  async refresh(board: string, hint?: Revision) {
     const cached = this.caches.get(board)
-    if (hint && cached && cached.generation === hint.generation && cached.seq >= hint.seq) return
-    await this.run(board, () => {})
+    if (!cached) return this.run(board, () => {})
+    // One round trip can satisfy hundreds of Pub/Sub notices. Re-check a
+    // concurrent notice after completion in case it arrived after SELECT.
+    while (!this.closed) {
+      if (hint && (cached.generation > hint.generation ||
+          (cached.generation === hint.generation && cached.seq >= hint.seq))) return
+      if (!cached.refresh) {
+        cached.refresh = this.run(board, () => {}).finally(() => { cached.refresh = undefined })
+        return cached.refresh
+      }
+      await cached.refresh
+      if (!hint) return
+    }
   }
 
   private async catchUp(db: PoolClient, board: string, cache: Cache, head: Head) {
@@ -181,6 +220,7 @@ export class Store {
     }
     if (cache.seq < head.seq) {
       const { rows } = await db.query("SELECT delta FROM rt_updates WHERE board_id=$1 AND seq>$2 ORDER BY seq", [board, cache.seq])
+      if (rows.length !== head.seq-cache.seq) throw new Error("Non-contiguous board update log")
       for (const { delta } of rows) {
         Y.applyUpdate(cache.doc, delta)
         updates.push(delta)
@@ -201,17 +241,18 @@ export class Store {
       if (!cache.generation) await db.query("INSERT INTO rt_boards(board_id) VALUES ($1) ON CONFLICT DO NOTHING", [board])
       const { rows } = await db.query<Head>("SELECT generation,seq,checkpoint FROM rt_boards WHERE board_id=$1 FOR UPDATE", [board])
       const head = rows[0]
+      if (!head) throw new Fault(404, "Board no longer exists")
       try { await this.catchUp(db, board, cache, head) }
       catch (err) { mutated = true; throw err }
       if (expected !== undefined && expected !== head.generation) throw new Fault(409, "Stale board generation")
 
-      const tx = new Transaction(db, board, head.generation, cache.doc)
+      const tx = new Transaction(db, board, head.generation, head.seq, cache.doc)
       const changes: Uint8Array[] = []
       const capture = (update: Uint8Array) => { mutated = true; changes.push(update) }
       cache.doc.on("update", capture)
       let result: T
       try { result = await fn(tx) }
-      catch (err) { mutated = true; throw err }
+      catch (err) { if (tx.resetOnError) mutated = true; throw err }
       finally { cache.doc.off("update", capture) }
 
       let notice: Notice | undefined
@@ -229,8 +270,9 @@ export class Store {
           await db.query("UPDATE rt_boards SET seq=$2,checkpoint=$2,snapshot=$3 WHERE board_id=$1", [board, seq, snapshot])
           await db.query("DELETE FROM rt_updates WHERE board_id=$1 AND seq<=$2", [board, seq])
         } else {
-          await db.query("INSERT INTO rt_updates(board_id,seq,delta) VALUES ($1,$2,$3)", [board, seq, Buffer.from(delta)])
-          await db.query("UPDATE rt_boards SET seq=$2 WHERE board_id=$1", [board, seq])
+          await db.query(`WITH inserted AS (
+              INSERT INTO rt_updates(board_id,seq,delta) VALUES ($1,$2,$3)
+            ) UPDATE rt_boards SET seq=$2 WHERE board_id=$1`, [board, seq, Buffer.from(delta)])
           if (seq === 1) await tx.saveVersion("First edit")
         }
         notice = { board, generation: head.generation, seq, delta }
@@ -246,6 +288,7 @@ export class Store {
       await db.query("ROLLBACK").catch(() => {})
       // Never let a speculative in-memory mutation outlive a failed transaction.
       if (mutated) cache.replace(load(), { generation: 0, seq: 0, checkpoint: 0 })
+      if (err instanceof Error && "code" in err && err.code === "23503") throw new Fault(404, "Board no longer exists")
       throw err
     } finally { db.release() }
   }

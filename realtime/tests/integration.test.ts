@@ -8,7 +8,7 @@ import { promisify } from "node:util"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { setTimeout as sleep } from "node:timers/promises"
-import { Pool } from "pg"
+import { databaseFixture } from "./database.js"
 import * as enc from "lib0/encoding"
 import * as dec from "lib0/decoding"
 import * as sync from "y-protocols/sync"
@@ -44,26 +44,26 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   skip: !process.env.TEST_DATABASE_URL, timeout: 75000
 }, async t => {
   const secret = randomUUID()
+  let editingAllowed = true
   const api = createServer((req,res) => {
     if (req.headers["x-internal-secret"] !== secret) return res.writeHead(403).end()
     const token = req.headers.authorization?.slice(7)
-    const role = token === "slow-editor" ? "editor" : token
+    const role = token === "slow-editor" ? "editor" :
+      token === "temporary" ? editingAllowed ? "editor" : "viewer" : token
     const respond = () => res.end(JSON.stringify({role,user:{id:role,name:role}}))
     if (token === "slow-editor") setTimeout(respond,100)
     else respond()
   })
   const board = randomUUID()
-  const db = new Pool({connectionString:process.env.TEST_DATABASE_URL})
   const connections: WebSocket[] = []
   const replicas: Awaited<ReturnType<typeof createRealtime>>[] = []
   t.after(async () => {
     for (const socket of connections) socket.terminate()
     for (const instance of replicas) await instance.close()
     api.close()
-    await db.query("DELETE FROM rt_boards WHERE board_id=$1", [board])
-    await db.end()
   })
-  const config = { api: await bind(api), secret, database:process.env.TEST_DATABASE_URL!,
+  const { db, database } = await databaseFixture(t)
+  const config = { api: await bind(api), secret, database,
     redis:process.env.TEST_REDIS_URL ?? "redis://127.0.0.1:6379", compactEvery:5 }
   async function boot() {
     const replica = await createRealtime(config)
@@ -109,6 +109,10 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   const {id} = await request(a,"objects",sticky)
   const {doc,ws,presence} = await connect(b,"editor")
   assert.equal(objects(doc).size,1)
+  const badIdentity = new WebSocket(a.replace("http://","ws://")+"/ws/"+board+"?token=unknown&generation=1")
+  assert.equal((await once(badIdentity,"close"))[0],4403)
+  const unauthenticated = await fetch(a+"/internal/boards/"+board+"/objects")
+  assert.equal(unauthenticated.status,403)
   for (const role of ["viewer","commenter"]) {
     const client = await connect(a,role)
     client.doc.transact(() => patchObject(client.doc,id,{text:"forbidden"}))
@@ -118,6 +122,13 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
     assert.equal((await closed)[0],4403)
   }
   assert.equal((await request(a,"objects")).objects[0].text,"initial")
+  const temporary = await connect(b,"temporary")
+  editingAllowed = false
+  const revoked = once(temporary.ws,"close")
+  temporary.doc.transact(()=>patchObject(temporary.doc,id,{text:"revoked"}))
+  temporary.ws.send(frame(out=>sync.writeUpdate(out,Y.encodeStateAsUpdate(temporary.doc))))
+  assert.equal((await revoked)[0],4403)
+  assert.equal((await request(a,"objects/"+id)).text,"initial")
 
   // A reload can close the socket while a write is waiting for an access check.
   const quick = await connect(a,"slow-editor")
@@ -143,6 +154,14 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   doc.transact(() => createObject(doc,{...sticky,id:"browser"}))
   ws.send(frame(out => sync.writeUpdate(out,Y.encodeStateAsUpdate(doc))))
   await waitFor(() => objects(reader.doc).has("browser"))
+  // Simulate a reconnect that sends a live update ahead of its offline
+  // predecessor. A server state-vector request recovers both changes.
+  doc.transact(()=>patchObject(doc,"browser",{x:45}))
+  const afterOffline = Y.encodeStateVector(doc)
+  doc.transact(()=>patchObject(doc,"browser",{y:90}))
+  ws.send(frame(out=>sync.writeUpdate(out,Y.encodeStateAsUpdate(doc,afterOffline))))
+  await waitFor(()=>objects(reader.doc).get("browser")?.get("y")===90)
+  assert.equal(objects(reader.doc).get("browser")!.get("x"),45)
   if (existsSync("../web/node_modules/y-websocket")) {
     await promisify(execFile)(process.execPath,["tests/provider.mjs",a,b,board],{timeout:55000})
     t.diagnostic("Verified additional y-websocket clients using the installed web dependencies")
@@ -159,9 +178,17 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   assert.equal(rejected.status,409)
   assert.equal((await request(a,"objects")).objects.find((o:any)=>o.id===id).x,sticky.x)
   assert.deepEqual((await request(a,"ai")).operations,[])
-  const op = {job_id:"edit",generation:1,create:[{...sticky,id:"diagram"}],update:[{id,x:500}]}
+  const {revision} = await request(b,"objects")
+  const op = {job_id:"edit",generation:1,expected_revision:revision,create:[{...sticky,id:"diagram"}],update:[{id,x:500}]}
   await Promise.all([request(a,"ai",op),request(b,"ai",op)])
   assert.equal((await request(b,"objects")).objects.length,23)
+  assert.equal((await request(a,"objects/"+id)).x,500)
+  const staleEdit = await fetch(b+"/internal/boards/"+board+"/ai",{
+    method:"POST", headers:{"X-Internal-Secret":secret},
+    body:JSON.stringify({...op,job_id:"other",create:[],update:[{id,x:5}]})
+  })
+  assert.equal(staleEdit.status,409)
+  assert.equal((await request(b,"objects/"+id)).x,500)
   await request(a,"objects/"+id,{text:"Human"},"PATCH")
   await Promise.all([a,b].map(url=>request(url,"ai/undo",{operation_id:"edit"})))
   assert.deepEqual((await request(a,"ai")).operations,[{operation_id:"edit",undone:true}])

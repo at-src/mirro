@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { z } from "zod"
 import { type Store, load, type Transaction } from "./store.js"
-import { applyEdit, createObject, Fault, identifier, parseEdit, patchObject, readAll, undoEdit } from "./document.js"
+import { applyEdit, createObject, Fault, identifier, objects, parseEdit, patchObject, readAll, undoEdit } from "./document.js"
 
 async function dispatch(tx: Transaction, method: string, resource: string, id: string | undefined, action: string | undefined, body: unknown) {
   const doc = tx.doc
@@ -11,7 +11,12 @@ async function dispatch(tx: Transaction, method: string, resource: string, id: s
   } else if (resource === "state" && method === "GET" && !id) {
     return { generation: tx.generation }
   } else if (resource === "objects") {
-    if (method === "GET" && !id) return { objects: readAll(doc) }
+    if (method === "GET" && !id) return { objects: readAll(doc), generation: tx.generation, revision: tx.revision }
+    if (method === "GET" && id) {
+      const item = objects(doc).get(id)
+      if (!item) throw new Fault(404, "Object not found")
+      return item.toJSON()
+    }
     if (method === "POST" && !id) return doc.transact(() => createObject(doc, body))
     if (method === "PATCH" && id) return doc.transact(() => patchObject(doc, id, body))
   } else if (resource === "versions") {
@@ -28,6 +33,8 @@ async function dispatch(tx: Transaction, method: string, resource: string, id: s
       const edit = parseEdit(body)
       if (edit.generation !== tx.generation) throw new Fault(409, "Board restored during generation")
       if (!await tx.operation(edit.job_id)) {
+        if (edit.expected_revision !== undefined && edit.expected_revision !== tx.revision)
+          throw new Fault(409, "Board changed while generating. Try again.")
         const inverse = doc.transact(() => applyEdit(doc, edit))
         await tx.record(edit.job_id, inverse)
       }

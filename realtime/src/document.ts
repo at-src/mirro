@@ -15,17 +15,20 @@ const shape = z.object({
   x: coordinate, y: coordinate, w: coordinate, h: coordinate,
   text: z.string().max(100_000).default(""),
   color: z.string().max(64).optional(),
+  fontSize: z.number().positive().max(512).optional(),
+  stackOrder: z.number().finite().optional(),
   frameId: identifier.nullable().optional(),
   from: identifier.nullable().optional(),
   to: identifier.nullable().optional(),
-}).passthrough()
+}).strict()
 
-const changes = shape.partial().omit({ id: true })
+const changes = shape.partial()
 const fields = shape.extend({ id: identifier })
 const aiEdit = z.object({
   job_id: identifier, generation: z.number().int().positive(),
+  expected_revision: z.number().int().nonnegative().optional(),
   create: z.array(shape).max(500).default([]),
-  update: z.array(changes.extend({ id: identifier })).max(500).default([]),
+  update: z.array(changes.extend({ id: identifier })).max(2000).default([]),
 })
 type Entry = Record<string, unknown>
 export type Edit = z.infer<typeof aiEdit>
@@ -92,6 +95,7 @@ function find(doc: Y.Doc, id: string) {
 export function patchObject(doc: Y.Doc, id: string, input: unknown) {
   const data = changes.parse(input)
   const item = find(doc, id)
+  if (data.id && data.id !== id) throw new Fault(422, "Cannot change id")
   if (data.type && data.type !== item.get("type")) throw new Fault(422, "Cannot change type")
   setFields(item, data)
   return { id }
@@ -137,6 +141,7 @@ export function undoEdit(doc: Y.Doc, inverse: Inverse[]) {
       if (isDeepStrictEqual(current[key], after[key])) setFields(item, { [key]: before[key] })
     }
   }
+  if (!remove.size) return
   // Preserve endpoints referenced by a later human connector. A retained
   // summary stays editable as loose text when its AI frame is removed.
   const entries = objects(doc)
@@ -160,7 +165,9 @@ export function applyBrowserUpdate(doc: Y.Doc, update: Uint8Array) {
   const collect = (events: Y.YEvent<any>[]) => {
     for (const event of events) {
       if (event.path.length) touched.add(String(event.path[0]))
-      else for (const key of event.changes.keys.keys()) touched.add(key)
+      else if (event instanceof Y.YMapEvent) {
+        for (const key of event.keysChanged) touched.add(key)
+      }
     }
   }
   entries.observeDeep(collect)
@@ -172,11 +179,26 @@ export function applyBrowserUpdate(doc: Y.Doc, update: Uint8Array) {
     entries.unobserveDeep(collect)
   }
   if (doc.share.size !== 1) throw new Fault(422, "Unexpected document root")
+  // An out-of-order frame can leave missing dependencies in Yjs memory
+  // without producing a persistable delta. Roll back and request a fresh diff.
+  if (doc.store.pendingStructs || doc.store.pendingDs) throw new Fault(428, "Incomplete update")
   for (const id of touched) {
     if (!entries.has(id)) continue
     const item = entries.get(id)
     if (!(item instanceof Y.Map) || item.get("id") !== id || !(item.get("text") instanceof Y.Text))
       throw new Fault(422, "Invalid object structure")
-    fields.parse(item.toJSON())
+    const text = item.get("text") as Y.Text
+    if (text.length > 100_000 || item.size > Object.keys(fields.shape).length)
+      throw new Fault(422, "Invalid object structure")
+    // Only touched objects are inspected. Reject nested values under scalar
+    // fields before any recursive conversion or JSON serialization.
+    const value = Object.create(null)
+    for (const [key, field] of item) {
+      if (key === "text") continue
+      if (!Object.hasOwn(fields.shape,key) || (typeof field === "object" && field !== null))
+        throw new Fault(422, "Invalid object field")
+      value[key] = field
+    }
+    fields.parse(value)
   }
 }
