@@ -5,20 +5,23 @@ import secrets
 from typing import Annotated, Literal
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.dialects.postgresql import insert
 
 from db import boards, engine, members, shares, users, uuid, workspace_members, workspaces
 from security import (
     EDIT, OWNER, UserID, authorize, board_query, hash_password, issue,
-    profile, require_internal, verify_password,
+    limit_auth, profile, require_internal, verify_password,
 )
 
 
 router = APIRouter()
-Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+Email = Annotated[str, StringConstraints(
+    strip_whitespace=True, to_lower=True, max_length=254,
+    pattern=r"^[^\s@\x00]+@[^\s@\x00]+\.[^\s@\x00]+$",
+)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120, pattern=r"^[^\x00-\x1f]+$")]
 
 
 class Credentials(BaseModel):
@@ -35,7 +38,7 @@ class Title(BaseModel):
 
 
 class NewBoard(Title):
-    workspace_id: str | None = None
+    workspace_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,128}$")
 
 
 class Role(BaseModel):
@@ -70,7 +73,8 @@ async def make_board(conn, workspace_id: str, name: str):
 
 
 @router.post("/api/auth/register")
-async def register(body: Register):
+async def register(body: Register, request: Request):
+    await limit_auth(request, body.email)
     encoded = await hash_password(body.password)
     async with engine.begin() as conn:
         user_id = await conn.scalar(insert(users).values(
@@ -83,14 +87,19 @@ async def register(body: Register):
 
 
 @router.post("/api/auth/login")
-async def login(body: Credentials):
+async def login(body: Credentials, request: Request):
+    await limit_auth(request, body.email)
     async with engine.connect() as conn:
         record = (await conn.execute(sa.select(users).where(
             users.c.email == body.email.lower()
         ))).mappings().first()
-    if not record or not record.password_hash or not await verify_password(record.password_hash, body.password):
+    if not record or not record.password_hash:
+        # Keep a missing account on the same memory-hard work path.
+        await hash_password(body.password)
         raise HTTPException(401, "Incorrect email or password")
-    return {"token": issue(record.id), "user": await profile(record.id)}
+    if not await verify_password(record.password_hash, body.password):
+        raise HTTPException(401, "Incorrect email or password")
+    return {"token": issue(record.id), "user": {"id": record.id, "name": record.name, "email": record.email}}
 
 
 @router.get("/api/me")
@@ -117,9 +126,12 @@ async def create_workspace(body: Title, user_id: UserID):
 async def lock_workspace(conn, workspace_id: str, user_id: str, roles=OWNER):
     # Membership edits serialize with board creation so a concurrently created
     # board cannot miss a workspace role change.
-    role = await conn.scalar(sa.select(workspace_members.c.role).join(workspaces).where(
+    # Acquire the lock first. READ COMMITTED gives the role lookup a fresh
+    # snapshot if membership changed while waiting on another transaction.
+    await conn.execute(sa.select(workspaces.c.id).where(workspaces.c.id == workspace_id).with_for_update())
+    role = await conn.scalar(sa.select(workspace_members.c.role).where(
         workspace_members.c.workspace_id == workspace_id, workspace_members.c.user_id == user_id
-    ).with_for_update(of=workspaces))
+    ))
     if role not in roles:
         raise HTTPException(403, "Insufficient workspace permissions")
 
@@ -147,18 +159,25 @@ async def invite(workspace_id: str, body: Invite, user_id: UserID):
             raise HTTPException(404, "Ask them to register with this email first")
         if target == user_id:
             raise HTTPException(400, "Cannot change workspace owner")
-        await conn.execute(insert(workspace_members).values(
+        first_invite = await conn.scalar(insert(workspace_members).values(
             workspace_id=workspace_id, user_id=target, role=body.role
-        ).on_conflict_do_update(index_elements=["workspace_id", "user_id"], set_={"role": body.role}))
-        await conn.execute(insert(members).from_select(
-            ["board_id", "user_id", "role"],
-            sa.select(boards.c.id, sa.literal(target), sa.literal(body.role)).where(
-                boards.c.workspace_id == workspace_id
-            ),
-        ).on_conflict_do_update(
-            index_elements=["board_id", "user_id"], set_={"role": body.role},
-            where=members.c.inherited,
-        ))
+        ).on_conflict_do_nothing().returning(workspace_members.c.user_id))
+        board_ids = sa.select(boards.c.id).where(boards.c.workspace_id == workspace_id)
+        if first_invite:
+            await conn.execute(insert(members).from_select(
+                ["board_id", "user_id", "role"],
+                board_ids.add_columns(sa.literal(target), sa.literal(body.role)),
+            ).on_conflict_do_nothing())
+        else:
+            # A role change cannot resurrect a removed board membership or
+            # overwrite an explicit board-level grant.
+            await conn.execute(workspace_members.update().where(
+                workspace_members.c.workspace_id == workspace_id,
+                workspace_members.c.user_id == target,
+            ).values(role=body.role))
+            await conn.execute(members.update().where(
+                members.c.user_id == target, members.c.inherited, members.c.board_id.in_(board_ids)
+            ).values(role=body.role))
     return {"ok": True}
 
 
@@ -206,17 +225,25 @@ async def get_board(board_id: str, user_id: UserID):
 
 @router.patch("/api/boards/{board_id}")
 async def rename_board(board_id: str, body: Title, user_id: UserID):
-    await authorize(board_id, user_id, EDIT)
     async with engine.begin() as conn:
+        await authorize(board_id, user_id, EDIT, transaction=conn)
         await conn.execute(boards.update().where(boards.c.id == board_id).values(name=body.name, updated_at=sa.func.now()))
-    return await authorize(board_id, user_id)
+        return (await conn.execute(board_query.where(
+            boards.c.id == board_id, members.c.user_id == user_id
+        ))).mappings().one()
 
 
 @router.delete("/api/boards/{board_id}")
 async def delete_board(board_id: str, user_id: UserID):
-    await authorize(board_id, user_id, OWNER)
     async with engine.begin() as conn:
-        await conn.execute(boards.delete().where(boards.c.id == board_id))
+        permission = sa.exists().where(
+            members.c.board_id == boards.c.id, members.c.user_id == user_id, members.c.role == "owner"
+        )
+        deleted = await conn.scalar(boards.delete().where(
+            boards.c.id == board_id, permission
+        ).returning(boards.c.id))
+        if not deleted:
+            raise HTTPException(403, "Only the board owner can delete a board")
     return {"ok": True}
 
 
@@ -230,8 +257,8 @@ async def board_users(board_id: str, user_id: UserID):
 
 @router.patch("/api/boards/{board_id}/members/{target}")
 async def set_role(board_id: str, target: str, body: Role, user_id: UserID):
-    await authorize(board_id, user_id, OWNER)
     async with engine.begin() as conn:
+        await authorize(board_id, user_id, OWNER, transaction=conn)
         res = await conn.execute(members.update().where(
             members.c.board_id == board_id, members.c.user_id == target, members.c.role != "owner"
         ).values(role=body.role, inherited=False))
@@ -242,8 +269,10 @@ async def set_role(board_id: str, target: str, body: Role, user_id: UserID):
 
 @router.delete("/api/boards/{board_id}/members/{target}")
 async def remove_member(board_id: str, target: str, user_id: UserID):
-    await authorize(board_id, user_id, OWNER)
     async with engine.begin() as conn:
+        await authorize(board_id, user_id, OWNER, transaction=conn)
+        if target == user_id:
+            raise HTTPException(400, "Cannot remove board owner")
         await conn.execute(members.delete().where(
             members.c.board_id == board_id, members.c.user_id == target, members.c.role != "owner"
         ))
@@ -256,9 +285,9 @@ def digest(token):
 
 @router.post("/api/boards/{board_id}/shares")
 async def share(board_id: str, body: Role, user_id: UserID):
-    await authorize(board_id, user_id, OWNER)
     token = secrets.token_urlsafe(32)
     async with engine.begin() as conn:
+        await authorize(board_id, user_id, OWNER, transaction=conn)
         share_id = await conn.scalar(shares.insert().values(
             board_id=board_id, token_hash=digest(token), role=body.role
         ).returning(shares.c.id))
@@ -276,8 +305,8 @@ async def list_shares(board_id: str, user_id: UserID):
 
 @router.delete("/api/boards/{board_id}/shares/{share_id}")
 async def revoke(board_id: str, share_id: str, user_id: UserID):
-    await authorize(board_id, user_id, OWNER)
     async with engine.begin() as conn:
+        await authorize(board_id, user_id, OWNER, transaction=conn)
         await conn.execute(shares.delete().where(shares.c.board_id == board_id, shares.c.id == share_id))
     return {"ok": True}
 
@@ -285,8 +314,13 @@ async def revoke(board_id: str, share_id: str, user_id: UserID):
 @router.post("/api/join")
 async def redeem(body: Join, user_id: UserID):
     async with engine.begin() as conn:
+        # Match the parent-before-child locking order used by board deletion.
+        token_hash = digest(body.token)
+        await conn.execute(sa.select(boards.c.id).join(shares).where(
+            shares.c.token_hash == token_hash
+        ).with_for_update(of=boards, key_share=True, read=True))
         link = (await conn.execute(sa.select(shares).where(
-            shares.c.token_hash == digest(body.token)
+            shares.c.token_hash == token_hash
         ).with_for_update(read=True))).mappings().first()
         if not link:
             raise HTTPException(404, "Invalid or revoked invite")
@@ -302,9 +336,14 @@ async def redeem(body: Join, user_id: UserID):
 
 @router.get("/internal/boards/{board_id}/access", dependencies=[Depends(require_internal)])
 async def access(board_id: str, user_id: UserID):
-    board = await authorize(board_id, user_id)
-    user = await profile(user_id)
-    return {"role": board.role, "user": {"id": user_id, "name": user["name"]}}
+    # This is on the hot path for every socket revalidation and document write.
+    async with engine.connect() as conn:
+        row = (await conn.execute(sa.select(members.c.role, users.c.name).join(users).where(
+            members.c.board_id == board_id, members.c.user_id == user_id
+        ))).first()
+    if row is None:
+        raise HTTPException(403, "Board access denied")
+    return {"role": row.role, "user": {"id": user_id, "name": row.name}}
 
 
 def eval_enabled():

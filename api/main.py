@@ -1,8 +1,9 @@
 """Mirro's public HTTP application and private socket access check."""
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+import os
 
 import sqlalchemy as sa
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -17,18 +18,25 @@ from security import require_config
 @asynccontextmanager
 async def lifespan(app):
     require_config()
-    await initialize()
-    if bridge.client.is_closed:
-        bridge.client = bridge.make_client()
-    try:
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(engine.dispose)
+        if bridge.client.is_closed:
+            bridge.client = bridge.make_client()
+        stack.push_async_callback(bridge.client.aclose)
+        stack.push_async_callback(facilitation.queue.aclose)
+        app.state.auth_cache = facilitation.queue if os.getenv("REDIS_URL") else None
+        await initialize()
         yield
-    finally:
-        await facilitation.queue.aclose()
-        await bridge.client.aclose()
-        await engine.dispose()
 
 
-app = FastAPI(title="Mirro", lifespan=lifespan)
+async def request_defaults(request: Request, response: Response):
+    # Avoid caching private board data, notifications and bearer credentials.
+    response.headers["Cache-Control"] = "no-store"
+    for part in request.path_params.values():
+        bridge.segment(part)
+
+
+app = FastAPI(title="Mirro", lifespan=lifespan, dependencies=[Depends(request_defaults)])
 app.include_router(accounts.router)
 app.include_router(bridge.router)
 app.include_router(discussions.router)

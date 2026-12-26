@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api/boards/{board_id}")
 def make_client():
     return httpx.AsyncClient(
         base_url=os.getenv("REALTIME_URL", "http://localhost:4000").rstrip("/"),
-        timeout=20, trust_env=False,
+        timeout=httpx.Timeout(20, connect=2), trust_env=False,
     )
 
 
@@ -30,19 +30,34 @@ def segment(value: str):
 
 
 async def realtime(board_id: str, path: str, body=None, method="GET"):
-    try:
-        response = await client.request(
-            method, f"/internal/boards/{segment(board_id)}/{path}",
-            json=body, headers={"X-Internal-Secret": os.environ["INTERNAL_SECRET"]},
-        )
-    except (ValueError, UnicodeError):
-        raise HTTPException(422, "Invalid JSON value")
-    except httpx.HTTPError:
-        raise HTTPException(503, "Realtime service unavailable")
+    """Fail over before delivery, or after ambiguous delivery only for replayable requests."""
+    endpoint = f"/internal/boards/{segment(board_id)}/{path}"
+    fallback = os.getenv("REALTIME_FALLBACK_URL", "").rstrip("/")
+    urls = [endpoint]
+    if fallback and fallback != str(client.base_url).rstrip("/"):
+        urls.append(fallback + endpoint)
+    # The realtime store deduplicates these two actions by job/operation ID.
+    replayable = method == "GET" or (method == "POST" and path in {"ai", "ai/undo"})
+    for index, url in enumerate(urls):
+        has_fallback = index + 1 < len(urls)
+        try:
+            response = await client.request(
+                method, url, json=body, headers={"X-Internal-Secret": os.environ["INTERNAL_SECRET"]},
+            )
+        except ValueError:
+            raise HTTPException(422, "Invalid JSON value")
+        except httpx.HTTPError as exc:
+            if has_fallback and (replayable or isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))):
+                continue
+            raise HTTPException(503, "Realtime service unavailable") from None
+        if not (has_fallback and replayable and response.status_code in {502, 503, 504}):
+            break
     try:
         data = response.json()
     except ValueError:
         raise HTTPException(503, "Realtime service unavailable")
+    if not isinstance(data, dict) or response.is_redirect:
+        raise HTTPException(503, "Unexpected realtime service response")
     if response.is_error:
         raise HTTPException(response.status_code, data.get("detail") or data.get("error") or "Operation failed")
     return data
@@ -51,7 +66,8 @@ async def realtime(board_id: str, path: str, body=None, method="GET"):
 @router.get("/objects", dependencies=[Depends(eval_enabled)])
 async def objects(board_id: str, user_id: UserID):
     await authorize(board_id, user_id)
-    return await realtime(board_id, "objects")
+    result = await realtime(board_id, "objects")
+    return {"objects": result["objects"]}
 
 
 @router.post("/objects", dependencies=[Depends(eval_enabled)])

@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from bridge import realtime
+from bridge import realtime, segment
 from db import comments, engine, members, notifications, users
 from security import COMMENT, UserID, authorize
 
@@ -13,9 +13,9 @@ router = APIRouter(prefix="/api")
 
 
 class NewComment(BaseModel):
-    object_id: str = Field(min_length=1, max_length=150)
-    text: str = Field(min_length=1, max_length=5000)
-    parent_id: str | None = None
+    object_id: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=5000, pattern=r"^[^\x00]+$")
+    parent_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     mentions: list[str] = Field(default_factory=list, max_length=100)
 
 
@@ -37,9 +37,11 @@ async def comment(board_id: str, body: NewComment, user_id: UserID):
     await authorize(board_id, user_id, COMMENT)
     if not body.text.strip():
         raise HTTPException(422, "Enter a message")
-    if not any(o["id"] == body.object_id for o in (await realtime(board_id, "objects"))["objects"]):
-        raise HTTPException(404, "Object missing")
+    # Validate the anchor without transferring and decoding an entire board.
+    await realtime(board_id, "objects/" + segment(body.object_id))
     async with engine.begin() as conn:
+        # Recheck after the outbound request. Membership may have changed.
+        await authorize(board_id, user_id, COMMENT, transaction=conn)
         replies_to = None
         if body.parent_id:
             replies_to = await conn.scalar(sa.select(comments.c.user_id).where(
@@ -52,12 +54,19 @@ async def comment(board_id: str, body: NewComment, user_id: UserID):
             board_id=board_id, object_id=body.object_id, user_id=user_id,
             parent_id=body.parent_id, text=body.text.strip()
         ).returning(comments.c.id))
-        people = await conn.execute(sa.select(users.c.id, users.c.name).join(members).where(
+        recipients = set(body.mentions)
+        if replies_to:
+            recipients.add(replies_to)
+        people_query = sa.select(users.c.id, users.c.name).join(members).where(
             members.c.board_id == board_id, users.c.id != user_id
-        ))
+        )
+        named = "@" in body.text
+        if not named:
+            people_query = people_query.where(users.c.id.in_([segment(i) for i in recipients]))
+        people = await conn.execute(people_query) if named or recipients else []
         messages = []
         for person in people:
-            mentioned = person.id in body.mentions or re.search(
+            mentioned = person.id in body.mentions or named and re.search(
                 rf"(?<!\w)@{re.escape(person.name)}(?!\w)", body.text, re.I
             )
             if mentioned or person.id == replies_to:

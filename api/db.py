@@ -67,6 +67,12 @@ notifications = sa.Table(
     string("kind"), sa.Column("read", sa.Boolean, nullable=False, server_default=sa.false()),
     timestamp(), sa.Index("notifications_recipient_time", "user_id", "created_at"),
 )
+# PostgreSQL does not index referencing foreign keys automatically. These
+# prevent full inbox/thread scans for every cascaded comment deletion.
+cleanup_indexes = (
+    sa.Index("comments_by_parent", comments.c.parent_id),
+    sa.Index("notifications_by_comment", notifications.c.comment_id),
+)
 jobs = sa.Table(
     "ai_jobs", schema, pk(), link("board_id", "boards"), link("user_id", "users"),
     string("kind"), string("status", default="queued"),
@@ -99,3 +105,6 @@ async def initialize():
     async with engine.begin() as conn:
         await conn.execute(sa.text("SELECT pg_advisory_xact_lock(56007124)"))
         await conn.run_sync(schema.create_all)
+        # create_all skips existing tables, including their newly added indexes.
+        for index in cleanup_indexes:
+            await conn.execute(sa.schema.CreateIndex(index, if_not_exists=True))

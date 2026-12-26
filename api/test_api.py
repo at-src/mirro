@@ -1,9 +1,15 @@
 """Integration tests use DATABASE_URL, a dedicated, disposable Postgres database."""
 import os
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
+
+import accounts
+import bridge
+import db
 from main import app
 import discussions
 
@@ -75,8 +81,9 @@ def test_accounts(client):
 
 
 def test_mentions_and_replies(client, monkeypatch):
-    async def only_note(*args):
-        return {"objects": [{"id": "note"}]}
+    async def only_note(board_id, path):
+        assert path == "objects/note"
+        return {"id": "note"}
     monkeypatch.setattr(discussions, "realtime", only_note)
     session = client.post("/api/eval/session").json()
     path = f"/api/boards/{session['board_id']}/comments"
@@ -90,3 +97,103 @@ def test_mentions_and_replies(client, monkeypatch):
     }).is_success
     assert client.get("/api/notifications", headers=commenter).json()["notifications"][0]["kind"] == "reply"
     assert len(client.get(path, headers=editor).json()["comments"]) == 2
+
+
+def test_change_workspace_role_keeps_board_overrides_and_revocations(client):
+    session = client.post("/api/eval/session").json()
+    owner = token(session["owner_token"])
+    viewer = token(session["viewer_token"])
+    user = client.get("/api/me", headers=viewer).json()
+    workspace = client.post("/api/workspaces", headers=owner, json={"name": "Team"}).json()["id"]
+    invite_path = f"/api/workspaces/{workspace}/members"
+    make = {"workspace_id": workspace, "name": "Board"}
+
+    def invite(role):
+        response = client.post(invite_path, headers=owner, json={"email": user["email"], "role": role})
+        assert response.status_code == 200, response.text
+
+    def create(i):
+        board = client.post("/api/boards", headers=owner, json={**make, "name": f"Board {i}"})
+        assert board.status_code == 200, board.text
+        return "/api/boards/" + board.json()["id"]
+
+    # Board creation and grants share a workspace lock. Both commit orders
+    # must produce identical inherited access.
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        joined = pool.submit(invite, "editor")
+        boards = list(pool.map(create, range(5)))
+        joined.result()
+    assert all(client.get(p, headers=viewer).json()["role"] == "editor" for p in boards)
+    suffix = "/members/" + user["id"]
+    assert client.delete(boards[0] + suffix, headers=owner).is_success
+    assert client.patch(boards[1] + suffix, headers=owner, json={"role": "commenter"}).is_success
+    invite("viewer")
+    assert client.get(boards[0], headers=viewer).status_code == 403
+    assert client.get(boards[1], headers=viewer).json()["role"] == "commenter"
+    assert client.get(boards[2], headers=viewer).json()["role"] == "viewer"
+    assert client.post("/api/boards", headers=viewer, json=make).status_code == 403
+    assert client.get(create(5), headers=viewer).json()["role"] == "viewer"
+    assert client.delete(invite_path + "/" + user["id"], headers=owner).is_success
+    assert client.get(boards[1], headers=viewer).json()["role"] == "commenter"
+    assert client.get(boards[2], headers=viewer).status_code == 403
+
+
+def test_downgrade_during_comment_authorization(client, monkeypatch):
+    session = client.post("/api/eval/session").json()
+    owner = token(session["owner_token"])
+    editor = token(session["editor_token"])
+    editor_id = client.get("/api/me", headers=editor).json()["id"]
+    path = f"/api/boards/{session['board_id']}/comments"
+
+    async def check_object(board_id, endpoint):
+        # Simulate an administrator downgrading the writer during Node I/O.
+        async with db.engine.begin() as conn:
+            await conn.execute(db.members.update().where(
+                db.members.c.user_id == editor_id, db.members.c.board_id == board_id
+            ).values(role="viewer"))
+        return {"id": "note"}
+
+    monkeypatch.setattr(discussions, "realtime", check_object)
+    r = client.post(path, headers=editor, json={"object_id": "note", "text": "Private"})
+    assert r.status_code == 403
+    assert not client.get(path, headers=owner).json()["comments"]
+
+
+def test_input_guards_and_eval_contract(client, monkeypatch):
+    session = client.post("/api/eval/session")
+    assert session.headers["cache-control"] == "no-store"
+    data = session.json()
+    base = "/api/boards/" + data["board_id"]
+    owner = token(data["owner_token"])
+    owner_id = client.get("/api/me", headers=owner).json()["id"]
+    expired = jwt.encode({"sub": owner_id, "iat": 1, "exp": 2}, os.environ["JWT_SECRET"], algorithm="HS256")
+    assert client.get(base, headers=token(expired)).status_code == 401
+    assert client.delete(base + "/members/" + owner_id, headers=owner).status_code == 400
+    assert client.get("/api/boards/bad%00id", headers=owner).status_code == 422
+    assert client.patch(base, json={"name": "bad\x00name"}, headers=owner).status_code == 422
+    assert client.post(base + "/comments", headers=owner, json={"object_id": "x", "text": "ok", "parent_id": ""}).status_code == 422
+    assert client.post(base + "/comments", headers=owner, json={"object_id": "x", "text": "bad\x00text"}).status_code == 422
+
+    async def snapshot(board_id, path):
+        return {"objects": [{"id": "x"}], "generation": 3, "revision": 22}
+
+    monkeypatch.setattr(bridge, "realtime", snapshot)
+    assert client.get(base + "/objects", headers=owner).json() == {"objects": [{"id": "x"}]}
+
+
+def test_per_account_auth_limit(client, monkeypatch):
+    if not os.getenv("REDIS_URL"):
+        pytest.skip("requires REDIS_URL")
+    async def fake_hash(_password):
+        return "unused"
+    monkeypatch.setattr(accounts, "hash_password", fake_hash)
+    # Freeze the bucket without changing monotonic test timeouts.
+    import security
+    from types import SimpleNamespace
+    monkeypatch.setattr(security, "time", SimpleNamespace(time=lambda: 60))
+    body = {"email": f"{uuid4()}@example.org", "password": "wrong password"}
+    for _ in range(12):
+        assert client.post("/api/auth/login", json=body).status_code == 401
+    limited = client.post("/api/auth/login", json={**body, "email": body["email"].upper()})
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "60"
