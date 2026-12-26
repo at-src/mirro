@@ -25,6 +25,19 @@ async function fixture(t: TestContext) {
   return {db,start}
 }
 
+test("a rejected first operation cannot leave a cached generation without a durable row",options,async t=>{
+  const {db,start} = await fixture(t)
+  const store = await start()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(store.run("new", () => { throw new Fault(422,"Invalid object") }),
+      (e: unknown) => e instanceof Fault && e.status === 422)
+    assert.equal((await db.query("SELECT * FROM rt_boards")).rowCount,0)
+  }
+  await store.run("new", tx => createObject(tx.doc,note))
+  const reader = await start()
+  assert.equal(await reader.run("new", tx => readAll(tx.doc)[0].text),"base")
+})
+
 test("three replicas, twelve disconnected editors, concurrent writes and repeated compaction converge",options,async t=>{
   const {db,start} = await fixture(t)
   const replicas = await Promise.all([start(), start(), start()])

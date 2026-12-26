@@ -235,7 +235,9 @@ export class Store {
 
   private async execute<T>(board: string, cache: Cache, fn: (tx: Transaction) => T | Promise<T>, expected?: number): Promise<T> {
     const db = await this.pool.connect()
-    let mutated = false
+    // First access may create rt_boards in this transaction. A validation
+    // failure rolls that row back even if Yjs did not emit an update.
+    let mutated = !cache.generation
     try {
       await db.query("BEGIN")
       if (!cache.generation) await db.query("INSERT INTO rt_boards(board_id) VALUES ($1) ON CONFLICT DO NOTHING", [board])
