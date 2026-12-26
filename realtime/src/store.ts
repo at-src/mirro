@@ -156,6 +156,26 @@ export class Store {
     return rows[0]?.generation ?? 1
   }
 
+  // PostgreSQL gives this single statement one consistent view across
+  // compaction and restore. Keep large histories on the socket-only path.
+  async bootstrap(board: string) {
+    const { rows } = await this.pool.query<{
+      generation: number, seq: number, checkpoint: number, snapshot: Buffer | null, tail: Buffer[] | null
+    }>(`
+      SELECT generation,seq,checkpoint,
+        CASE WHEN octet_length(snapshot) <= 1048576 THEN snapshot END AS snapshot,
+        CASE WHEN octet_length(snapshot) <= 1048576 THEN (
+          SELECT array_agg(delta ORDER BY seq) FROM rt_updates WHERE board_id=$1
+          HAVING sum(octet_length(delta)) <= 524288
+        ) END AS tail
+      FROM rt_boards WHERE board_id=$1`, [board])
+    const head = rows[0]
+    if (!head) return {generation:1}
+    const tail = head.tail ?? []
+    if (!head.snapshot || tail.length !== head.seq-head.checkpoint) return {generation:head.generation}
+    return {generation:head.generation, updates:[head.snapshot,...tail].map(b => b.toString("base64"))}
+  }
+
   // Startup order is arbitrary. Attach the FK as soon as FastAPI's table
   // exists. NOT VALID enforces new rows without deleting legacy orphan data.
   private async configure(initial: boolean) {

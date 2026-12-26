@@ -211,8 +211,9 @@ try {
     text: "temporary",
   });
   await post(path + "/versions/" + vid + "/restore", owner_token, {});
+  // Chromium dispatches "online" itself. A second synthetic event races
+  // the reload triggered by rejection of the stale generation (4409).
   await offline.context().setOffline(false);
-  await offline.evaluate(() => dispatchEvent(new Event("online")));
   await expect.poll(texts).not.toContain("temporary");
   await Promise.all(
     tabs.map((t) =>

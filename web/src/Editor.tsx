@@ -32,7 +32,7 @@ import { Inbox } from "./Dashboard";
 import { Discussion, Sharing, Versions, Facilitator, Recorder } from "./Panels";
 import type { Comment } from "./Panels";
 
-type Meta = { board: Board; generation: number };
+type Meta = { board: Board; generation: number; updates?: string[] };
 type CachedMeta = Meta & { partition?: string };
 // Start the local storage lookup while authentication is in flight. Only
 // overlap the socket handshake with creating a brand-new local database.
@@ -83,7 +83,7 @@ export default function Editor({ id, user, metadata }: Props) {
         }
         const next = { board, generation, partition };
         localStorage.setItem(key, JSON.stringify(next));
-        set(next);
+        set({ ...next, updates: initial.updates });
       } catch (e) {
         if (closed) return;
         const local = localStorage.getItem(key);
@@ -121,6 +121,7 @@ function Room({
   user,
   board,
   generation,
+  updates,
   partition,
   cacheKey,
 }: Meta & { user: User; cacheKey: string; partition: string }) {
@@ -170,6 +171,11 @@ function Room({
   }, [data]);
   useEffect(() => {
     const doc = new Y.Doc();
+    // These are the same Yjs bytes as the socket sends. IndexedDB merges
+    // local drafts and the socket requests any edits committed since this read.
+    for (const encoded of updates ?? []) {
+      Y.applyUpdate(doc, Uint8Array.from(atob(encoded), c => c.charCodeAt(0)));
+    }
     const dbName = cacheKey + ":" + partition;
     const store = new IndexeddbPersistence(dbName, doc);
     const wsUrl =
@@ -259,6 +265,7 @@ function Room({
   }, [
     cacheKey,
     generation,
+    updates,
     partition,
     board.id,
     board.role,

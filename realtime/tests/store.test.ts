@@ -31,6 +31,7 @@ async function fixture(t: TestContext) {
 test("cold socket replay sends the checkpoint and tail once, only for the requested generation",options,async t=>{
   const {start} = await fixture(t)
   const writer = await start()
+  assert.deepEqual(await writer.bootstrap("replay"),{generation:1})
   for (let i=0; i<12; i++) {
     await writer.run("replay",tx => tx.doc.transact(() => createObject(tx.doc,{...note,id:"n"+i})))
   }
@@ -53,6 +54,17 @@ test("cold socket replay sends the checkpoint and tail once, only for the reques
   }))
   assert.deepEqual(steps,[2,2,2,1])
   await fresh.run("replay",()=>{},1,()=>assert.fail("warm connection should use a diff"))
+  const bootstrap = await writer.bootstrap("replay")
+  assert.equal(bootstrap.generation,1)
+  const http = load()
+  t.after(()=>http.destroy())
+  for (const encoded of bootstrap.updates ?? []) Y.applyUpdate(http,Buffer.from(encoded,"base64"))
+  assert.deepEqual(readAll(http),readAll(client))
+  const v = await writer.run("replay",tx=>tx.saveVersion("saved"))
+  await writer.run("replay",tx=>tx.restore(v.id))
+  const restored = await writer.bootstrap("replay")
+  assert.equal(restored.generation,2)
+  assert.equal(restored.updates?.length,1)
 })
 
 test("a rejected first operation cannot leave a cached generation without a durable row",options,async t=>{

@@ -32,14 +32,19 @@ if (fragment.get("token")) {
 const loadEditor = () => import("./Editor");
 function openBoard(id: string) {
   const prefix = "/boards/" + id;
+  // A new browser can fetch the durable Yjs snapshot while the editor loads.
+  // Returning browsers already have IndexedDB and only need the generation.
+  const account = localStorage.getItem("mirro:account:" + token().slice(-24));
+  const state = account && localStorage.getItem("mirro:board:" + JSON.parse(account).id + ":" + id)
+    ? "/state" : "/state?bootstrap=true";
   return {
     id,
     editor: loadEditor().catch(() => null),
     metadata: Promise.all([
       api<Board>(prefix),
-      api<{ generation: number }>(prefix + "/state"),
+      api<{ generation: number; updates?: string[] }>(prefix + state),
     ]).then(
-      ([board, { generation }]) => ({ board, generation }),
+      ([board, { generation, updates }]) => ({ board, generation, updates }),
       (error: unknown) => ({ error }),
     ),
   };

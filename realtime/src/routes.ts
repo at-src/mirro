@@ -79,6 +79,9 @@ export function router(store: Store, secret: string, instance: string) {
       const matched = /^\/internal\/boards\/([\w-]{1,128})\/(\w+)(?:\/([\w-]{1,128}))?(?:\/(\w+))?$/.exec(path)
       if (!matched) throw new Fault(404, "Unknown route")
       const [, board, resource, id, action] = matched
+      if (resource === "bootstrap" && req.method === "GET" && !id) {
+        return res.end(JSON.stringify(await store.bootstrap(board)))
+      }
       if (resource === "state" && req.method === "GET" && !id) {
         return res.end(JSON.stringify({generation: await store.generation(board)}))
       }

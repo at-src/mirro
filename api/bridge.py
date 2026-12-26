@@ -83,9 +83,9 @@ async def patch(board_id: str, object_id: str, body: dict, user_id: UserID):
 
 
 @router.get("/state")
-async def state(board_id: str, user_id: UserID):
+async def state(board_id: str, user_id: UserID, bootstrap: bool = False):
     await authorize(board_id, user_id)
-    return await realtime(board_id, "state")
+    return await realtime(board_id, "bootstrap" if bootstrap else "state")
 
 
 @router.get("/versions")
