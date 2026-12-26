@@ -3,6 +3,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
+import httpx
 import jwt
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +13,7 @@ import bridge
 import db
 from main import app
 import discussions
+import facilitation
 
 
 @pytest.fixture()
@@ -197,3 +199,27 @@ def test_per_account_auth_limit(client, monkeypatch):
     limited = client.post("/api/auth/login", json={**body, "email": body["email"].upper()})
     assert limited.status_code == 429
     assert limited.headers["retry-after"] == "60"
+
+
+def test_transcription_rejects_malformed_provider_results(client, monkeypatch):
+    session = client.post("/api/eval/session").json()
+    path = f"/api/boards/{session['board_id']}/transcribe"
+    user = token(session["editor_token"])
+    results = iter([[], {"text":123}, {"text":"bad\x00response"}, {"text":"\U0001f9ea"*50001},
+                    {"text":"  "}, {"text":" Good note "}])
+    async def success(_):
+        return httpx.Response(200, json=next(results))
+    async def admitted(_):
+        pass
+    original = httpx.AsyncClient
+    monkeypatch.setenv("PASCAL_API_KEY", "test-provider")
+    monkeypatch.setattr(facilitation, "quota", admitted)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(
+        **kw, transport=httpx.MockTransport(success)
+    ))
+    def record(headers):
+        return client.post(path, headers=headers, files={"file":("voice.webm", b"test", "audio/webm")})
+    assert record(token(session["viewer_token"])).status_code == 403
+    for status in (502,502,502,502,422):
+        assert record(user).status_code == status
+    assert record(user).json() == {"text":"Good note"}

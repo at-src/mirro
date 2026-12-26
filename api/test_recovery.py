@@ -18,7 +18,7 @@ from redis.exceptions import ConnectionError as RedisOffline
 import deepseek
 import facilitation
 import worker
-from db import engine, jobs, usage
+from db import engine, jobs, members, usage
 from main import app
 from test_pipeline import ModelEndpoint
 
@@ -269,6 +269,79 @@ def test_submission_replay_and_conflict(isolated):
     assert s.call(worker.queue.xlen,worker.STREAM) == 1
     s.call(worker.advance,s.call(worker.claim,original.json()["id"]),"completed",100)
     assert submit("summary").json()["status"] == "completed"
+
+
+def test_job_permission_rechecked_after_state_request(isolated, monkeypatch):
+    s = isolated
+    editor = s.call(_editor_id, s.board_id)
+    import security
+    auth = {"Authorization": "Bearer " + security.issue(editor)}
+
+    async def downgrade(board, path):
+        assert board == s.board_id and path == "state"
+        async with engine.begin() as conn:
+            await conn.execute(members.update().where(
+                members.c.board_id == board, members.c.user_id == editor
+            ).values(role="viewer"))
+        return {"generation":1}
+
+    monkeypatch.setattr(facilitation, "realtime", downgrade)
+    response = s.client.post(s.url, headers=auth, json={"kind": "summary"})
+    assert response.status_code == 403
+    assert s.call(worker.queue.xlen, worker.STREAM) == 0
+
+
+async def _editor_id(board):
+    async with engine.connect() as conn:
+        return await conn.scalar(sa.select(members.c.user_id).where(
+            members.c.board_id == board, members.c.role == "editor"
+        ))
+
+
+def test_jobs_reject_nul_prompt_before_storage(isolated):
+    s = isolated
+    response = s.client.post(s.url, headers=s.auth, json={"kind":"diagram", "prompt":"a\x00b"})
+    assert response.status_code == 422
+    assert s.call(worker.queue.xlen, worker.STREAM) == 0
+
+
+@pytest.mark.parametrize("interruption", ["lost-response", "crash"])
+def test_last_attempt_reconciles_committed_edit(isolated, monkeypatch, interruption):
+    s = isolated
+    job_id = s.submit()
+    first = s.call(worker.claim, job_id)
+    inputs = [{"id":"n","type":"sticky","text":"hello","x":1,"y":1,"w":120,"h":120}]
+    prepared = {"edits": {}, "result": {"summary":"Done"}}
+    request = {**first.request, "prepared":prepared, "input_hash":worker.fingerprint(inputs)}
+    s.call(lambda: worker.advance(first, "queued", 5, request=request))
+    if interruption == "crash":
+        second = s.call(worker.claim, job_id)
+        s.call(worker.advance, second, "applying", 85)
+        s.edits.append(job_id)
+        s.call(age, job_id, worker.LEASE+1)
+
+    async def remote(board, path, body=None, method="GET"):
+        if path == "state":
+            return {"generation":1}
+        if path == "objects":
+            return {"objects":inputs, "generation":1, "revision":1}
+        assert path == "ai"
+        if method == "POST":
+            s.edits.append(job_id)
+            raise TimeoutError("Replica committed, response never arrived")
+        return {"operations":[{"operation_id":i} for i in s.edits]}
+
+    monkeypatch.setattr(worker, "realtime", remote)
+    async def consume():
+        entries = await worker.queue.xreadgroup(worker.GROUP, worker.consumer, {worker.STREAM:">"})
+        await worker.process(*entries[0][1][0])
+    s.call(consume)
+    finished = s.call(row, job_id)
+    assert finished.status == "completed"
+    assert finished.result == {"summary":"Done","operation_id":job_id}
+    assert finished.attempts == 2
+    assert s.edits == [job_id]
+    assert s.call(worker.queue.xlen, worker.STREAM) == 0
 
 
 @pytest.mark.parametrize("reason",["generation","changed","already applied"])

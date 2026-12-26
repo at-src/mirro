@@ -2,9 +2,10 @@
 import json
 import math
 import textwrap
+from typing import Annotated
 
 from deepseek import Problem, complete
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 from db import uuid
 
@@ -13,8 +14,13 @@ class Content(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+# JSON escapes can decode into a NUL even after the provider envelope has
+# passed its byte checks. PostgreSQL text and JSONB cannot store that value.
+OutputText = Annotated[str, StringConstraints(min_length=1, pattern=r"^[^\x00]+$")]
+
+
 class Theme(Content):
-    title: str
+    title: OutputText
     notes: list[int]
 
 
@@ -23,7 +29,7 @@ class Clusters(Content):
 
 
 class Node(Content):
-    label: str
+    label: OutputText
     shape: str
 
 
@@ -38,13 +44,13 @@ class Diagram(Content):
 
 
 class Summary(Content):
-    overview: str
-    actions: list[str]
+    overview: OutputText
+    actions: list[OutputText]
 
 
 class Suggestion(Content):
     item: int
-    comment: str
+    comment: OutputText
 
 
 class Critique(Content):

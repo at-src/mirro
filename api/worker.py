@@ -49,6 +49,13 @@ async def claim(job_id):
         ):
             return None
         if job.attempts >= 2:
+            # A crashed worker may have committed a Yjs edit without saving
+            # completion. Renew only a read-only reconciliation lease. Never
+            # submit a third model call or document mutation.
+            if "prepared" in job.request:
+                return (await conn.execute(jobs.update().where(jobs.c.id == job_id).values(
+                    status="applying", progress=85, updated_at=sa.func.now()
+                ).returning(jobs))).mappings().one()
             await conn.execute(jobs.update().where(jobs.c.id == job_id).values(
                 status="failed", progress=100, request=trimmed(),
                 error="Worker interrupted twice. Please retry.", updated_at=sa.func.now()
@@ -185,10 +192,26 @@ async def perform(job):
     await advance(job, "completed", 100, result={**prepared["result"], "operation_id": response["operation_id"]})
 
 
+async def settle_last_attempt(job):
+    # perform() persists the prepared result before the POST. It may have
+    # been generated during this attempt, so use the current durable value.
+    async with engine.connect() as conn:
+        request = await conn.scalar(sa.select(jobs.c.request).where(owns(job)))
+    if not request:
+        return
+    prepared = request.get("prepared")
+    if prepared and await already_applied(job, prepared):
+        return
+    await advance(job, "failed", 100, error="Unable to complete this request. Try again.")
+
+
 async def process(message_id, fields):
     job_id = fields.get("id")
     job = await claim(job_id) if job_id else None
-    if job:
+    if job and job.status == "applying":
+        # If Node is unavailable, leave this delivery pending for recovery.
+        await settle_last_attempt(job)
+    elif job:
         try:
             async with asyncio.timeout(ATTEMPT_TIMEOUT):
                 await perform(job)
@@ -199,6 +222,8 @@ async def process(message_id, fields):
                 await asyncio.sleep(1.5)
                 await advance(job, "queued", 5)
                 await queue.xadd(STREAM, {"id": job.id})
+            elif not fatal:
+                await settle_last_attempt(job)
             else:
                 message = str(exc) if isinstance(exc, Problem) else "Unable to complete this request. Try again."
                 await advance(job, "failed", 100, error=message)

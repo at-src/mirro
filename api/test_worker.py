@@ -12,7 +12,15 @@ from fastapi.testclient import TestClient
 import facilitation
 import worker
 from main import app
-from plans import Clusters, Critique, Diagram, Problem, Summary, mutations
+from plans import Clusters, Critique, Diagram, Problem, Summary, generate, mutations
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", [r"bad\u0000text", "   "])
+async def test_invalid_summary_actions_are_rejected_before_persistence(action):
+    cached = '{"overview":"Plan","actions":["' + action + '"]}'
+    with pytest.raises(Problem, match="invalid structured content"):
+        await generate({"kind":"summary", "provider_output":cached}, [])
 
 
 def test_diagram_layout_with_feedback():

@@ -34,7 +34,7 @@ job_fields = [jobs.c.id, jobs.c.kind, jobs.c.status, jobs.c.progress, jobs.c.err
 
 class Request(BaseModel):
     kind: Literal["cluster", "diagram", "summary", "critique"]
-    prompt: str = Field(default="", max_length=4000)
+    prompt: str = Field(default="", max_length=4000, pattern=r"^[^\x00]*$")
     object_ids: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")]] = Field(
         default_factory=list, max_length=2000
     )
@@ -98,6 +98,9 @@ async def submit(board_id: str, body: Request, user_id: UserID,
     await quota(user_id)
     state = await realtime(board_id, "state")
     async with engine.begin() as conn:
+        # A workspace or board owner may revoke access during the remote read.
+        # Keep the membership stable through the commit that admits a new job.
+        await authorize(board_id, user_id, EDIT, transaction=conn)
         row = (await conn.execute(insert(jobs).values(
             id=job_id, board_id=board_id, user_id=user_id, kind=body.kind,
             request={**request, "generation":state["generation"], "submission_hash":digest}
@@ -143,9 +146,14 @@ async def transcribe(board_id: str, user_id: UserID, file: UploadFile):
                 data={"model": os.getenv("PASCAL_MODEL", "whisper-large-v3-turbo"), "response_format": "json"},
             )
             response.raise_for_status()
-            text = response.json()["text"].strip()
-    except (httpx.HTTPError, ValueError, KeyError, AttributeError):
-        raise HTTPException(502, "Could not transcribe this recording")
+            text = response.json()["text"]
+            # The browser inserts the result into a Y.Text field with a
+            # 100,000 UTF-16 code-unit limit. Reject invalid provider data here.
+            if not isinstance(text, str) or "\x00" in text or len(text.encode("utf-16-le")) > 200_000:
+                raise ValueError("Invalid transcription")
+            text = text.strip()
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise HTTPException(502, "Could not transcribe this recording") from None
     if not text:
         raise HTTPException(422, "No speech detected")
     return {"text": text}
