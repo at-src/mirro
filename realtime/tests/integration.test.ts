@@ -1,0 +1,174 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { once } from "node:events"
+import { randomUUID } from "node:crypto"
+import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
+import { promisify } from "node:util"
+import { createServer, type Server } from "node:http"
+import type { AddressInfo } from "node:net"
+import { setTimeout as sleep } from "node:timers/promises"
+import { Pool } from "pg"
+import * as enc from "lib0/encoding"
+import * as dec from "lib0/decoding"
+import * as sync from "y-protocols/sync"
+import * as awareness from "y-protocols/awareness"
+import * as Y from "yjs"
+import { WebSocket } from "ws"
+import { createRealtime } from "../src/server.js"
+import { load } from "../src/store.js"
+import { createObject, objects, patchObject } from "../src/document.js"
+
+async function bind(server: Server) {
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  return "http://127.0.0.1:" + (server.address() as AddressInfo).port
+}
+
+function frame(write: (encoder: enc.Encoder)=>void) {
+  const out = enc.createEncoder()
+  enc.writeVarUint(out, 0)
+  write(out)
+  return enc.toUint8Array(out)
+}
+
+async function waitFor(check: () => boolean) {
+  for (let i=0; i<100; i++) {
+    if (check()) return
+    await sleep(50)
+  }
+  assert.fail("Condition timed out")
+}
+
+test("durable multi-replica sync, write denial, AI retries and generation fencing", {
+  skip: !process.env.TEST_DATABASE_URL, timeout: 75000
+}, async t => {
+  const secret = randomUUID()
+  const api = createServer((req,res) => {
+    if (req.headers["x-internal-secret"] !== secret) return res.writeHead(403).end()
+    const role = req.headers.authorization?.slice(7)
+    res.end(JSON.stringify({role,user:{id:role,name:role}}))
+  })
+  const board = randomUUID()
+  const db = new Pool({connectionString:process.env.TEST_DATABASE_URL})
+  const connections: WebSocket[] = []
+  const replicas: Awaited<ReturnType<typeof createRealtime>>[] = []
+  t.after(async () => {
+    for (const socket of connections) socket.terminate()
+    for (const instance of replicas) await instance.close()
+    api.close()
+    await db.query("DELETE FROM rt_boards WHERE board_id=$1", [board])
+    await db.end()
+  })
+  const config = { api: await bind(api), secret, database:process.env.TEST_DATABASE_URL!,
+    redis:process.env.TEST_REDIS_URL ?? "redis://127.0.0.1:6379", compactEvery:5 }
+  async function boot() {
+    const replica = await createRealtime(config)
+    replicas.push(replica)
+    return bind(replica.server)
+  }
+  const [a,b] = await Promise.all([boot(),boot()])
+  const request = async (url: string, path: string, body?: object, method = body ? "POST" : "GET") => {
+    const res = await fetch(url + "/internal/boards/" + board + "/" + path, {
+      method, headers:{"X-Internal-Secret":secret}, body: body && JSON.stringify(body)
+    })
+    const data = await res.json()
+    assert.equal(res.status,200,JSON.stringify(data))
+    return data
+  }
+
+  async function connect(url: string, token: string) {
+    const ws = new WebSocket(url.replace("http://","ws://") + "/ws/" + board + "?token=" + token + "&generation=1")
+    connections.push(ws)
+    const doc = load()
+    const presence = new awareness.Awareness(doc)
+    t.after(() => doc.destroy())
+    let synced = false
+    ws.on("message", data => {
+      const input = dec.createDecoder(data as Buffer)
+      if (dec.readVarUint(input) === 1) {
+        awareness.applyAwarenessUpdate(presence,dec.readVarUint8Array(input),"remote")
+        return
+      }
+      const reply = frame(out => {
+        const kind = sync.readSyncMessage(input,out,doc,"remote")
+        if (kind === 1) synced = true
+      })
+      if (reply.length > 1) ws.send(reply)
+    })
+    await once(ws,"open")
+    ws.send(frame(out => sync.writeSyncStep1(out,doc)))
+    await waitFor(() => synced)
+    return {doc,ws,presence}
+  }
+
+  const sticky = {type:"sticky",x:40,y:50,w:160,h:160,text:"initial"}
+  const {id} = await request(a,"objects",sticky)
+  const {doc,ws,presence} = await connect(b,"editor")
+  assert.equal(objects(doc).size,1)
+  for (const role of ["viewer","commenter"]) {
+    const client = await connect(a,role)
+    client.doc.transact(() => patchObject(client.doc,id,{text:"forbidden"}))
+    const closed = once(client.ws,"close")
+    client.ws.send(frame(out => role === "viewer" ? sync.writeSyncStep2(out,client.doc) :
+      sync.writeUpdate(out,Y.encodeStateAsUpdate(client.doc))))
+    assert.equal((await closed)[0],4403)
+  }
+  assert.equal((await request(a,"objects")).objects[0].text,"initial")
+
+  const reader = await connect(a,"viewer")
+  presence.setLocalState({user:{name:"impersonated",color:"#0123ab"},cursor:{x:12,y:34}})
+  const cursor = enc.createEncoder()
+  enc.writeVarUint(cursor,1)
+  enc.writeVarUint8Array(cursor,awareness.encodeAwarenessUpdate(presence,[doc.clientID]))
+  ws.send(enc.toUint8Array(cursor))
+  await waitFor(() => reader.presence.states.has(doc.clientID))
+  assert.deepEqual(reader.presence.states.get(doc.clientID),{
+    user:{id:"editor",name:"editor",color:"#0123ab"},cursor:{x:12,y:34}
+  })
+  doc.transact(() => createObject(doc,{...sticky,id:"browser"}))
+  ws.send(frame(out => sync.writeUpdate(out,Y.encodeStateAsUpdate(doc))))
+  await waitFor(() => objects(reader.doc).has("browser"))
+  if (existsSync("../web/node_modules/y-websocket")) {
+    await promisify(execFile)(process.execPath,["tests/provider.mjs",a,b,board],{timeout:55000})
+    t.diagnostic("Verified additional y-websocket clients using the installed web dependencies")
+  }
+  const {id:version} = await request(a,"versions",{name:"Before bulk"})
+  await Promise.all(Array.from({length:20},(_,i) => request(i%2?a:b,"objects",{...sticky,x:i})))
+  await waitFor(() => objects(reader.doc).size === 22 && objects(doc).size === 22)
+  const op = {job_id:"edit",generation:1,create:[{...sticky,id:"diagram"}],update:[{id,x:500}]}
+  await Promise.all([request(a,"ai",op),request(b,"ai",op)])
+  assert.equal((await request(b,"objects")).objects.length,23)
+  await request(a,"objects/"+id,{text:"Human"},"PATCH")
+  await request(b,"ai/undo",{operation_id:"edit"})
+  const restored = (await request(a,"objects")).objects
+  assert.equal(restored.length,22)
+  assert.deepEqual(restored.find((obj:any) => obj.id===id),{...sticky,id,text:"Human"})
+  const counts = await db.query("SELECT count(*) AS n FROM rt_updates WHERE board_id=$1",[board])
+  assert.ok(Number(counts.rows[0].n) < config.compactEvery)
+  const fresh = await boot()
+  assert.equal((await request(fresh,"objects")).objects.length,22)
+  const clients = await Promise.all(Array.from({length:10}, (_,i) => connect(i%2?a:b,"editor")))
+  for (const [i,client] of clients.entries()) {
+    const before = Y.encodeStateVector(client.doc)
+    client.doc.transact(() => {
+      createObject(client.doc,{...sticky,id:"parallel_"+i})
+      const text = objects(client.doc).get(id)!.get("text") as Y.Text
+      text.insert(0,String(i))
+    })
+    client.ws.send(frame(out => sync.writeUpdate(out,Y.encodeStateAsUpdate(client.doc,before))))
+  }
+  await waitFor(() => clients.every(client => objects(client.doc).size === 32))
+  const text = (doc:Y.Doc) => String(objects(doc).get(id)!.get("text"))
+  for (const client of clients) {
+    assert.equal(text(client.doc),text(clients[0].doc))
+    assert.equal([...text(client.doc).slice(0,10)].sort().join(""),"0123456789")
+  }
+  const closed = once(ws,"close")
+  const restore = await request(a,"versions/"+version+"/restore",{})
+  assert.equal(restore.generation,2)
+  assert.equal((await closed)[0],4409)
+  assert.equal((await request(b,"objects")).objects.length,2)
+  const stale = new WebSocket(a.replace("http://","ws://")+"/ws/"+board+"?token=owner&generation=1")
+  assert.equal((await once(stale,"close"))[0],4409)
+})

@@ -1,0 +1,26 @@
+All URLs below use /api prefix. JSON incl errors {detail:string}. Bearer token for all except /auth, /eval/session, /health. All dates ISO. Brackets below denote arrays. Omit optional fields. List responses wrapped. JSON always including deletes.
+- GET /health -> {ok:true}
+- POST /auth/register {name,email,password(min8)} or /auth/login {email,password} -> {token,user:{id,name,email}}
+- GET /me -> {id,name,email}
+- GET /workspaces -> {workspaces:[{id,name,owner_id,role}]}
+- POST /workspaces {name} -> {id,name,owner_id}
+- GET /workspaces/{id}/members -> {members:[{id,name,role}]} (owner only)
+- POST /workspaces/{id}/members {email,role:editor/commenter/viewer} -> {ok:true} (owner adds or updates an existing user)
+- DELETE /workspaces/{id}/members/{user_id} -> {ok:true} (owner removes workspace and inherited board access)
+- GET /boards -> {boards:[Board]}; Board = {id,name,role,workspace_id,created_at,updated_at}
+- GET /boards/{id} -> Board
+- POST /boards {name,workspace_id?} -> Board (defaults to own first workspace)
+- PATCH /boards/{id} {name} -> Board (editor or owner); DELETE /boards/{id} owner -> {ok:true}
+- POST /join {token} -> Board. Token = share link token. Sign in/register first.
+- GET /notifications -> {notifications:[{id,board_id,object_id,comment_id,kind:'reply'|'mention',text,name,read,created_at}]}
+- POST /notifications/{id}/read -> {ok:true}
+
+Remaining paths relative to /api/boards/{id}. Also see ../CONTRACT.md
+- GET /members -> {members:[{id,name,role}]} (id=user ID)
+- PATCH /members/{user_id} {role:editor/commenter/viewer} or DELETE /members/{user_id} owner -> {ok:true}
+- POST /shares {role:editor/commenter/viewer} owner -> {token,id} (use token in frontend link)
+- GET /shares -> {shares:[{id,role,created_at}]} or DELETE /shares/{id} owner -> {ok:true}
+- GET /comments -> {comments:[Comment]}. Comment={id,user_id,name,text,object_id,parent_id|null,created_at,ai:boolean}. Poll for live updates.
+- POST /comments {object_id,text,parent_id?:string,mentions?:string[] user ids} -> Comment. Also recognizes @Display Name.
+- POST /jobs {kind:'diagram'|'cluster'|'summary'|'critique',prompt?:string,object_ids?:string[],x?:number,y?:number} -> Job. x,y top-left of generated content world coords. object_ids selected IDs required for cluster. GET /jobs/{job_id} -> Job={id,kind,status:'queued'|'processing'|'generating'|'applying'|'completed'|'failed',progress:0..100,error:string|null,result:null|{operation_id?:string,summary?:string,comment_ids?:string[]}}. Poll every ~1s.
+- POST /transcribe multipart file field 'file' -> {text} (web to add sticky)

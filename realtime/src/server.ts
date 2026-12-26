@@ -1,0 +1,242 @@
+import { createServer } from "node:http"
+import { randomUUID } from "node:crypto"
+import { Pool } from "pg"
+import { Redis } from "ioredis"
+import { WebSocket, WebSocketServer } from "ws"
+import * as Y from "yjs"
+import * as enc from "lib0/encoding"
+import * as dec from "lib0/decoding"
+import * as sync from "y-protocols/sync"
+import * as awareness from "y-protocols/awareness"
+import { Store, type Notice } from "./store.js"
+import { applyBrowserUpdate, Fault } from "./document.js"
+import { router } from "./routes.js"
+
+type Config = { database: string, redis: string, api: string, secret: string, compactEvery?: number }
+type Principal = { role: string; user: { id: string; name: string } }
+type Peer = {
+  socket: WebSocket, token: string, board: string, generation: number,
+  principal: Principal, alive: boolean, clientId?: number,
+}
+type Room = { peers: Set<Peer>; presence: awareness.Awareness }
+
+const topic = "mirro:realtime:v1"
+const writer = (principal: Principal) => ["owner", "editor"].includes(principal.role)
+function send(socket: WebSocket, bytes: Uint8Array) {
+  if (socket.readyState !== WebSocket.OPEN) return
+  if (socket.bufferedAmount > 16 * 1024 * 1024) socket.close(1013, "Backpressure")
+  else socket.send(bytes)
+}
+function packet(type: number, write: (e: enc.Encoder) => void) {
+  const out = enc.createEncoder()
+  enc.writeVarUint(out, type)
+  write(out)
+  return enc.toUint8Array(out)
+}
+function presencePacket(bytes: Uint8Array) {
+  return packet(1, out => enc.writeVarUint8Array(out, bytes))
+}
+function relayPresence(peer: Peer, state: awareness.Awareness, bytes: Uint8Array) {
+  const input = dec.createDecoder(bytes)
+  if (bytes.length > 8192 || dec.readVarUint(input) !== 1) return
+  const id = dec.readVarUint(input)
+  const clock = dec.readVarUint(input)
+  const raw = JSON.parse(dec.readVarString(input))
+  if (peer.clientId === undefined && !state.states.has(id)) peer.clientId = id
+  if (peer.clientId !== id) return
+  const value = raw && {
+    user: { ...peer.principal.user, color: typeof raw.user?.color === "string" ? raw.user.color.slice(0,64) : undefined },
+    cursor: raw.cursor && Number.isFinite(raw.cursor.x) && Number.isFinite(raw.cursor.y)
+      ? {x: raw.cursor.x,y: raw.cursor.y} : null,
+  }
+  const normalized = packet(1, e => {
+    enc.writeVarUint(e, id)
+    enc.writeVarUint(e, clock)
+    enc.writeVarString(e, JSON.stringify(value))
+  })
+  awareness.applyAwarenessUpdate(state, normalized, peer)
+}
+
+export async function createRealtime(config: Config) {
+  if (!config.secret) throw new Error("INTERNAL_SECRET is required")
+  const instance = randomUUID()
+  const rooms = new Map<string, Room>()
+  const pool = new Pool({ connectionString: config.database, connectionTimeoutMillis: 5000 })
+  pool.on("error", error => console.error("Idle database connection closed", error.message))
+  const pub = new Redis(config.redis, { enableOfflineQueue:false })
+  const sub = new Redis(config.redis)
+  for (const client of [pub,sub]) client.on("error", error => console.warn("Redis unavailable", error.message))
+  const publish = (event: object) => {
+    if (pub.status === "ready")
+      void pub.publish(topic, JSON.stringify({ instance, ...event })).catch(() => {})
+  }
+
+  function notice({ board, generation, seq, delta }: Notice, local: boolean) {
+    const room = rooms.get(board)
+    if (room) {
+      const bytes = delta && packet(0, out => sync.writeUpdate(out, delta))
+      for (const peer of room.peers) {
+        if (peer.generation !== generation) peer.socket.close(4409, "Board restored")
+        else if (bytes) send(peer.socket, bytes)
+      }
+    }
+    // Only a watermark goes over Redis. Each replica reads the durable deltas
+    // in sequence, even if notifications are reordered or missed.
+    if (local) publish({ board, generation, seq })
+  }
+  const store = new Store(pool, notice, config.compactEvery)
+  await store.init()
+  const server = createServer(router(store, config.secret, instance))
+  const ws = new WebSocketServer({ server, maxPayload: 8 * 1024 * 1024, perMessageDeflate:false })
+  const failed = (error: unknown) => console.error("Reconciliation failed", error)
+  sub.on("message", (_topic, message) => {
+    try {
+      const data = JSON.parse(message)
+      const room = rooms.get(data.board)
+      if (!room || data.instance === instance) return
+      if (data.awareness) {
+        awareness.applyAwarenessUpdate(room.presence, Buffer.from(data.awareness, "base64"), "remote")
+      } else if (data.query) {
+        const ids = [...room.peers].flatMap(p => p.clientId === undefined ? [] : [p.clientId])
+        if (ids.length) publish({ board:data.board, awareness: Buffer.from(awareness.encodeAwarenessUpdate(room.presence, ids)).toString("base64") })
+      } else void store.refresh(data.board, data).catch(failed)
+    } catch (err) { failed(err) }
+  })
+  void sub.subscribe(topic).catch(failed)
+
+  function join(peer: Peer) {
+    let room = rooms.get(peer.board)
+    if (!room) {
+      const presence = new awareness.Awareness(new Y.Doc())
+      presence.setLocalState(null)
+      room = { peers:new Set(), presence }
+      rooms.set(peer.board, room)
+      presence.on("update", ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
+        const delta = awareness.encodeAwarenessUpdate(presence, [...added,...updated,...removed])
+        const bytes = presencePacket(delta)
+        // y-websocket 2 uses the echo of its own periodic awareness refresh
+        // as a heartbeat. A WebSocket-level ping alone won't reset its timer.
+        for (const member of room!.peers) send(member.socket, bytes)
+        if (origin !== "remote" && origin !== "timeout") {
+          publish({ board:peer.board, awareness:Buffer.from(delta).toString("base64") })
+        }
+      })
+      publish({ board:peer.board, query:true })
+    }
+    room.peers.add(peer)
+    const ids = [...room.presence.states.keys()]
+    if (ids.length) send(peer.socket, presencePacket(awareness.encodeAwarenessUpdate(room.presence, ids)))
+  }
+
+  function leave(peer: Peer) {
+    const room = rooms.get(peer.board)
+    if (!room?.peers.delete(peer)) return
+    if (peer.clientId !== undefined) awareness.removeAwarenessStates(room.presence, [peer.clientId], peer)
+    if (!room.peers.size) {
+      rooms.delete(peer.board)
+      room.presence.doc.destroy()
+    }
+  }
+
+  async function access(board: string, token: string): Promise<Principal> {
+    const response = await fetch(config.api + "/internal/boards/" + board + "/access", {
+      headers: { Authorization: "Bearer " + token, "X-Internal-Secret":config.secret },
+      signal: AbortSignal.timeout(6000),
+    })
+    if (!response.ok) throw new Fault(response.status >= 500 ? 503 : 403, "Access denied")
+    return await response.json() as Principal
+  }
+
+  async function handle(peer: Peer, message: Uint8Array) {
+    const room = rooms.get(peer.board)
+    if (!room || !room.peers.has(peer)) return
+    const input = dec.createDecoder(message)
+    const type = dec.readVarUint(input)
+    if (type === 1) return relayPresence(peer, room.presence, dec.readVarUint8Array(input))
+    if (type === 3) {
+      send(peer.socket, presencePacket(awareness.encodeAwarenessUpdate(room.presence, [...room.presence.states.keys()])))
+      return
+    }
+    if (type !== 0) return
+    const step = dec.readVarUint(input)
+    if (step === sync.messageYjsSyncStep1) {
+      await store.run(peer.board, tx => {
+        send(peer.socket, packet(0, out => sync.readSyncStep1(input, out, tx.doc)))
+        if (writer(peer.principal)) send(peer.socket, packet(0, out => sync.writeSyncStep1(out, tx.doc)))
+      }, peer.generation)
+    } else if (step === sync.messageYjsSyncStep2 || step === sync.messageYjsUpdate) {
+      // Both Step2 and Update carry writable state. Never call readSyncMessage
+      // indiscriminately on a socket that is allowed only to read.
+      if (!writer(peer.principal) || !writer(await access(peer.board, peer.token))) throw new Fault(403, "Read-only")
+      const update = dec.readVarUint8Array(input)
+      await store.run(peer.board, tx => applyBrowserUpdate(tx.doc, update), peer.generation)
+    }
+  }
+
+  ws.on("connection", (socket, req) => {
+    socket.on("error", () => socket.terminate())
+    if (!req.url?.startsWith("/ws/")) return socket.close(4403)
+    const url = new URL(req.url, "http://localhost")
+    const board = /^\/ws\/([\w-]{1,128})$/.exec(url.pathname)?.[1]
+    const token = url.searchParams.get("token")
+    const generation = Number(url.searchParams.get("generation"))
+    if (!board || !token || !Number.isSafeInteger(generation) || generation < 1) return socket.close(4403)
+    let peer: Peer | undefined
+    let pending = 0
+    const reject = (err: unknown) => {
+      if (err instanceof Fault && err.status === 409) return socket.close(4409, "Board restored")
+      if (err instanceof Fault && err.status === 403) return socket.close(4403, "Access denied")
+      console.warn("WebSocket rejected message", err instanceof Error ? err.message : "unknown error")
+      socket.close(1011, "Synchronization failed")
+    }
+    // Queue the initial sync frame during authentication rather than losing
+    // frames sent by y-websocket immediately on connection.
+    let queue = (async () => {
+      const principal = await access(board, token)
+      await store.run(board, () => {
+        if (socket.readyState !== WebSocket.OPEN) return
+        peer = { socket, board, generation, token, principal, alive:true }
+        join(peer)
+      }, generation)
+    })().catch(reject)
+    socket.on("message", (raw, binary) => {
+      if (!binary || !(raw instanceof Buffer)) return socket.close(1003)
+      pending += raw.length
+      if (pending > 16 * 1024 * 1024) return socket.close(1013)
+      queue = queue.then(async () => {
+        if (peer && socket.readyState === WebSocket.OPEN) await handle(peer, raw)
+      }).catch(reject).finally(() => { pending -= raw.length })
+    })
+    socket.on("pong", () => { if (peer) peer.alive = true })
+    socket.on("close", () => { if (peer) leave(peer) })
+  })
+
+  const reconcile = setInterval(() => {
+    for (const id of rooms.keys()) void store.refresh(id).catch(failed)
+    store.prune()
+  }, 3000)
+  const heartbeat = setInterval(() => {
+    for (const room of rooms.values()) for (const peer of room.peers) {
+      if (!peer.alive) { peer.socket.terminate(); continue }
+      peer.alive = false
+      peer.socket.ping()
+      void access(peer.board, peer.token).then(({role}) => {
+        if (peer.principal.role !== role) peer.socket.close(4403, "Permissions changed")
+      }).catch(() => peer.socket.close(4403))
+    }
+  }, 15000)
+
+  return {
+    server, instance,
+    async close() {
+      clearInterval(heartbeat)
+      clearInterval(reconcile)
+      sub.disconnect()
+      pub.disconnect()
+      for (const socket of ws.clients) socket.terminate()
+      ws.close()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await store.close()
+    }
+  }
+}

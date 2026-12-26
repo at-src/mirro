@@ -1,0 +1,117 @@
+"""Cross-service tests with a real Node process and a loopback model/ASR stub."""
+import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+import facilitation
+import worker
+from main import app
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("MIRRO_TEST_REALTIME") != "1" or not os.getenv("DATABASE_URL", "").endswith("_test"),
+    reason="requires a disposable local realtime service and *_test Postgres database",
+)
+
+
+class ModelEndpoint(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.headers.get("Authorization") != "Bearer test-provider":
+            return self.send_error(401)
+        if self.path == "/v1/audio/transcriptions":
+            if not all(key in body for key in (b'voice.webm', b'whisper-1', b'response_format')):
+                return self.send_error(400)
+            data = {"text": "Review cache policy"}
+        elif self.path == "/v1/chat/completions":
+            request = json.loads(body)
+            kind = request["response_format"]["json_schema"]["name"]
+            output = {
+                "cluster": {"themes": [{"title": "Planning", "notes": [0, 1]}]},
+                "diagram": {"nodes": [
+                    {"label": "Client", "shape": "ellipse"},
+                    {"label": "API", "shape": "rect"},
+                ], "edges": [{"source": 0, "target": 1}]},
+                "summary": {"overview": "Plan", "actions": ["Review"]},
+                "critique": {"suggestions": [{"item": 0, "comment": "Consider retry limits"}]},
+            }[kind]
+            data = {"choices": [{"message": {"content": json.dumps(output)}}]}
+        else:
+            return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(data).encode())
+
+
+@pytest.fixture()
+def server(monkeypatch):
+    with ThreadingHTTPServer(("127.0.0.1", 0), ModelEndpoint) as http:
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        stream = f"mirro:test:{uuid4()}"
+        for module in (worker, facilitation):
+            monkeypatch.setattr(module, "STREAM", stream)
+        for key in ("OPENAI", "PASCAL"):
+            monkeypatch.setenv(key + "_API_KEY", "test-provider")
+            monkeypatch.setenv(key + "_BASE_URL", f"http://127.0.0.1:{http.server_port}/v1")
+        monkeypatch.setenv("OPENAI_RESPONSE_FORMAT", "json_schema")
+        monkeypatch.setenv("PASCAL_MODEL", "whisper-1")
+        monkeypatch.setenv("ENABLE_EVAL", "true")
+        try:
+            with TestClient(app) as api:
+                api.portal.call(worker.ensure_group)
+                yield api
+                api.portal.call(worker.queue.delete, stream)
+        finally:
+            http.shutdown()
+            thread.join()
+
+
+async def consume():
+    entry = await worker.queue.xreadgroup(worker.GROUP, worker.consumer, {worker.STREAM: ">"}, count=1)
+    await worker.process(*entry[0][1][0])
+
+
+def test_pipeline(server):
+    session = server.post("/api/eval/session").json()
+    base = "/api/boards/" + session["board_id"]
+    owner = {"Authorization": "Bearer " + session["owner_token"]}
+    editor = {"Authorization": "Bearer " + session["editor_token"]}
+    viewer = {"Authorization": "Bearer " + session["viewer_token"]}
+
+    def objects():
+        return server.get(base + "/objects", headers=viewer).json()["objects"]
+
+    for invalid in ([], {}, {"type": "wrong"}, {"x": "abc"}):
+        assert server.post(base + "/objects", headers=owner, json=invalid).status_code == 422
+    assert server.post(base + "/objects", headers=owner, content="{").status_code == 422
+    assert server.post(base + "/transcribe", headers=owner, files={
+        "file": ("voice.webm", b"example", "audio/webm"),
+    }).json()["text"] == "Review cache policy"
+    ids = []
+    for x in (20, 310):
+        obj = {"x": x, "y": 10, "w": 188, "h": 190, "type": "sticky", "text": str(x)}
+        ids.append(server.post(base + "/objects", headers=editor, json=obj).json()["id"])
+    before = sorted(objects(), key=lambda o: o["x"])
+    for kind, count in (("diagram", 5), ("cluster", 3), ("summary", 4), ("critique", 2)):
+        job = server.post(base + "/jobs", headers=owner, json={
+            "kind": kind, "object_ids": ids, "prompt": "Draw a client and an API",
+        }).json()
+        assert job["status"] == "queued"
+        server.portal.call(consume)
+        finished = server.get(base + "/jobs/" + job["id"], headers=editor).json()
+        assert finished["status"] == "completed", finished
+        assert len(objects()) == count
+        if kind == "critique":
+            rows = server.get(base + "/comments", headers=viewer).json()["comments"]
+            assert len(rows) == 1 and rows[0]["ai"] and rows[0]["object_id"] in ids
+        else:
+            payload = {"operation_id": finished["result"]["operation_id"]}
+            assert server.post(base + "/ai/undo", headers=viewer, json=payload).status_code == 403
+            assert server.post(base + "/ai/undo", headers=editor, json=payload).is_success
+            assert sorted(objects(), key=lambda o: o["x"]) == before

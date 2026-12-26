@@ -1,0 +1,36 @@
+# Mirro realtime service
+
+This Node.js process owns the board's Yjs state. The browser uses y-websocket over `/ws/{board_id}?token=...&generation=1`. Only the gateway's WebSocket route should be public. FastAPI calls the HTTP routes under `/internal/boards/{board_id}` with `X-Internal-Secret`. Keep query strings out of access logs because they carry bearer tokens.
+
+## Run
+
+From this directory, install with `npm ci` and set these environment variables.
+
+| Variable | Value |
+|---|---|
+| DATABASE_URL | PostgreSQL URI with permission to initialize the rt_ tables |
+| REDIS_URL | Redis URI, defaults to redis://127.0.0.1:6379 |
+| API_URL | FastAPI base URL without /api, defaults to http://127.0.0.1:8000 |
+| INTERNAL_SECRET | Private shared credential also configured in FastAPI |
+| PORT | HTTP and WebSocket port, defaults to 4000 |
+
+Run `npm run dev` locally, or `npm run build` and `npm start` for the compiled service. `GET /health` returns the running process's instance UUID. It is a liveness check.
+
+## Walk an edit through the system
+
+1. A browser shares a nested Y.Map per object. Changes to different keys can merge independently. Concurrent writes to the same scalar key converge on a deterministic winner according to Yjs ordering. Text uses Y.Text so concurrent character insertions can coexist.
+2. The socket verifies its token and role against FastAPI on connect, every incoming document write and every 15 seconds. Viewers and commenters may send awareness and request a read sync. Sending a sync step 2 or update frame from either role closes the connection with code 4403. Both frames can carry mutations. Names are sourced from authenticated identity.
+3. `src/store.ts` queues work per board in each process. Each transaction also locks the PostgreSQL board row, reads its generation and sequence number, and catches up on missing changes. This serializes persistence across replicas without a global board lock. A single busy board can still bottleneck at this lock.
+4. Browser updates, object API commands and AI operations all mutate the cached document under this transaction. A new Yjs update is appended to `rt_updates` and the sequence is advanced before commit. Failed transactions discard speculative in-memory state. Only committed changes are broadcast. A local browser edit can be visible on screen before it reaches the service.
+5. The writer advertises the board, generation and sequence via Redis Pub/Sub. Other replicas fetch the committed deltas from PostgreSQL. A periodic three-second reconciliation for active rooms recovers missed signals. Presence goes directly over Redis and expires independently.
+6. Every 128 document updates, the transaction writes an encoded snapshot, creates an automatic historical version and removes the covered deltas. Starting from a snapshot plus the remaining tail reconstructs the document. Historical snapshots are retained, so version storage still grows.
+7. Restoring archives the current state, installs the chosen snapshot, increments the generation and resets the update sequence. Peers using the old generation receive code 4409 and must reconnect using the new generation. This fences stale offline updates at the server.
+8. A shared AI operation and its inverse are persisted in the same transaction as the document edit. Job IDs are unique per board generation. Undo removes unmodified generated objects and restores each affected field only if its value still matches the AI output. This compare-by-value rule cannot distinguish a field that someone changed and subsequently returned to its original AI value. Ordinary per-user undo is managed on the client.
+
+## Reproduce the checks
+
+`npm test` runs offline merge, concurrent text and AI undo unit tests. For the integration test, set `TEST_DATABASE_URL` to a dedicated PostgreSQL test database and `TEST_REDIS_URL` to a local Redis test instance, then run `npm test` again. The test creates a random board and removes its rows afterward.
+
+The integration test uses independent HTTP/WebSocket listeners and document caches in one test process, with real PostgreSQL and Redis and an authorization stub. It checks read-only message rejection, cross-replica cursor and identity delivery, concurrent API operations, job idempotency, restoration, compaction, loading a third replica and ten clients simultaneously inserting objects and editing shared text. Browser UI, FastAPI and deployment checks are separate.
+
+When the web application's dependencies are installed, the suite also launches a separate client process using its exact y-websocket version. This exercises the browser provider's automatic handshake, cross-instance sync and disconnect/edit/reconnect cycle. Set `TEST_IDLE=true` to include a 35-second connection stability check.
