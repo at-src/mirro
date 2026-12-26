@@ -18,7 +18,7 @@ def api(path, method="GET", token="", obj=None):
     if token:
         headers["Authorization"] = "Bearer " + token
     data = json.dumps(obj).encode() if obj else None
-    req = Request("http://127.0.0.1/api" + path, data, headers, method=method)
+    req = Request(os.environ["BASE_URL"] + "/api" + path, data, headers, method=method)
     with urlopen(req, timeout=12) as response:
         return json.load(response)
 

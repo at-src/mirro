@@ -91,7 +91,7 @@ services:
       retries: 6
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:80}
-    ports: ["80:80","443:443"]
+    ports: ["${MIRRO_HTTP_BIND:-80}:80", "${MIRRO_HTTPS_BIND:-443}:443"]
     depends_on:
       realtime: {condition: service_healthy}
       realtime2: {condition: service_healthy}

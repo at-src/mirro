@@ -1,5 +1,7 @@
 # Mirro
 
+[Open the live whiteboard](https://mirro-cyan.vercel.app) · [Deployment checks](docs/release.md) · [Performance measurements](docs/benchmark.md)
+
 A collaborative whiteboard for retrospectives, diagrams and planning. Create a board, invite someone as an editor or commenter, and open the same board in a second browser profile. The board menu next to the title contains templates, version history and PNG, SVG and PDF exports. The facilitator can group selected stickies, generate a diagram, summarize the board or attach design feedback to individual objects.
 
 ![A retrospective with four editable frames](docs/retro.png)
@@ -105,7 +107,7 @@ node src/canvas/tests/run.mjs
 node tests/benchmark.mjs
 ```
 
-- Set BASE_URL to a disposable origin, then run `node tests/blackbox.mjs` from web/ for the public HTTP and WebSocket checks. Ten distinct account credentials exercise the REST and CRDT paths.
+- Set BASE_URL to a disposable origin, then run `node tests/blackbox.mjs` from web/ for the public HTTP and WebSocket checks. For split hosting, set WS_ORIGIN to the trusted `wss://` gateway from the Vercel configuration, without the `/ws` path. Ten distinct account credentials exercise the REST and CRDT paths.
 - live.mjs uses six Chrome contexts with distinct users. Set SIX_BROWSERS=1 for six browser processes or REPLICAS=2 against the development server to alternate between ports 4000 and 4001. It tests API edits, role restrictions, offline merge and restore.
 - product.mjs defaults to the production preview on port 4173. It registers users, shares a board, checks a mention and reply, and reloads offline.
 - ui-audit.mjs exercises role changes with an unsynced draft, board title reversion, recorder failure and narrow viewports. Set BASE_URL for this test. The default targets the lab gateway.

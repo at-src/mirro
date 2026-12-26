@@ -63,7 +63,9 @@ jobs:
     timeout-minutes: 20
     env:
       COMPOSE_PROJECT_NAME: mirro-ci
-      BASE_URL: http://127.0.0.1
+      MIRRO_HTTP_BIND: '127.0.0.1:18080'
+      MIRRO_HTTPS_BIND: '127.0.0.1:18443'
+      BASE_URL: http://127.0.0.1:18080
       ENABLE_EVAL: 'true'
       INTERNAL_SECRET: ephemeral-internal-credential-for-ci
       JWT_SECRET: ephemeral-runner-test-signing-material

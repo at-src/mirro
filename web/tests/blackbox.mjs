@@ -7,6 +7,7 @@ import * as Y from "yjs";
 import WebSocket from "ws";
 import { WebsocketProvider } from "y-websocket";
 const base = process.env.BASE_URL || "http://127.0.0.1:18170";
+const socketOrigin = process.env.WS_ORIGIN || base.replace(/^http/, "ws");
 const faults = process.argv.includes("--faults");
 const control = faults ? createInterface({ input: process.stdin }) : null;
 const clients = [];
@@ -54,7 +55,7 @@ function connect(board, token, generation = 1) {
   const doc = new Y.Doc(),
     objects = doc.getMap("objects");
   const ws = new WebsocketProvider(
-    base.replace(/^http/, "ws") + "/ws",
+    socketOrigin + "/ws",
     board,
     doc,
     {
