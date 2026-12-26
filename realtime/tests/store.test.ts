@@ -5,6 +5,9 @@ import * as Y from "yjs"
 import { applyBrowserUpdate, createObject, Fault, objects, readAll } from "../src/document.js"
 import { Store, load } from "../src/store.js"
 import { databaseFixture } from "./database.js"
+import { replayPackets } from "../src/server.js"
+import * as dec from "lib0/decoding"
+import * as sync from "y-protocols/sync"
 
 const options = { skip: !process.env.TEST_DATABASE_URL, timeout:60_000 }
 const note = {type:"sticky",x:10,y:5,w:100,h:100,text:"base"}
@@ -24,6 +27,33 @@ async function fixture(t: TestContext) {
   }
   return {db,start}
 }
+
+test("cold socket replay sends the checkpoint and tail once, only for the requested generation",options,async t=>{
+  const {start} = await fixture(t)
+  const writer = await start()
+  for (let i=0; i<12; i++) {
+    await writer.run("replay",tx => tx.doc.transact(() => createObject(tx.doc,{...note,id:"n"+i})))
+  }
+  const stale = await start()
+  let leaked = false
+  await assert.rejects(stale.run("replay",()=>{},2,()=>{ leaked = true }), conflict)
+  assert.equal(leaked,false)
+  const fresh = await start()
+  const client = load()
+  t.after(()=>client.destroy())
+  const steps: number[] = []
+  await fresh.run("replay",tx => {
+    assert.equal(objects(client).size,12)
+    assert.deepEqual(readAll(client),readAll(tx.doc))
+  },1,updates => replayPackets(updates,bytes => {
+    const input = dec.createDecoder(bytes)
+    assert.equal(dec.readVarUint(input),0)
+    steps.push(dec.readVarUint(input))
+    sync.readSyncStep2(input,client,"test")
+  }))
+  assert.deepEqual(steps,[2,2,2,1])
+  await fresh.run("replay",()=>{},1,()=>assert.fail("warm connection should use a diff"))
+})
 
 test("a rejected first operation cannot leave a cached generation without a durable row",options,async t=>{
   const {db,start} = await fixture(t)

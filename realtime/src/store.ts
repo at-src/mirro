@@ -40,6 +40,7 @@ type Revision = { generation: number; seq: number }
 type Head = Revision & { checkpoint: number }
 export type Notice = Revision & { board: string; delta?: Uint8Array }
 type Sink = (notice: Notice, local: boolean) => void
+type Replay = (updates: readonly Uint8Array[]) => void
 
 export function load(bytes?: Uint8Array) {
   const doc = new Y.Doc()
@@ -205,7 +206,7 @@ export class Store {
   // Per-process queue keeps a single mutable Y.Doc private until COMMIT.
   // Across replicas the board row lock linearizes API reads, persistence,
   // compaction and restoration. Yjs still merges concurrent offline changes.
-  run<T>(board: string, fn: (tx: Transaction) => T | Promise<T>, expected?: number): Promise<T> {
+  run<T>(board: string, fn: (tx: Transaction) => T | Promise<T>, expected?: number, replay?: Replay): Promise<T> {
     if (this.closed) return Promise.reject(new Fault(503, "Realtime service shutting down"))
     let cache = this.caches.get(board)
     if (!cache) {
@@ -213,7 +214,7 @@ export class Store {
       this.caches.set(board, cache)
     }
     cache.pending++
-    const result = cache.queue.then(() => this.execute(board, cache, fn, expected))
+    const result = cache.queue.then(() => this.execute(board, cache, fn, expected, replay))
     cache.queue = result.then(() => {}, () => {}).finally(() => {
       cache.pending--
       cache.touched = Date.now()
@@ -238,31 +239,35 @@ export class Store {
     }
   }
 
-  private async catchUp(db: PoolClient, board: string, cache: Cache, head: Head) {
+  private async catchUp(db: PoolClient, board: string, cache: Cache, head: Head, replay?: Replay) {
     const reset = cache.generation !== head.generation
+    const reload = reset || cache.seq < head.checkpoint
+    const from = reload ? head.checkpoint : cache.seq
     const updates: Uint8Array[] = []
-    if (reset || cache.seq < head.checkpoint) {
+    if (reload) {
       const result = await db.query("SELECT snapshot FROM rt_boards WHERE board_id=$1", [board])
       const bytes = result.rows[0].snapshot as Buffer | null
-      cache.replace(load(bytes ?? undefined), { ...head, seq: head.checkpoint })
       if (bytes) updates.push(bytes)
     }
-    if (cache.seq < head.seq) {
-      const { rows } = await db.query("SELECT delta FROM rt_updates WHERE board_id=$1 AND seq>$2 ORDER BY seq", [board, cache.seq])
-      if (rows.length !== head.seq-cache.seq) throw new Error("Non-contiguous board update log")
-      for (const { delta } of rows) {
-        Y.applyUpdate(cache.doc, delta)
-        updates.push(delta)
-      }
-      cache.seq = head.seq
+    if (from < head.seq) {
+      const { rows } = await db.query("SELECT delta FROM rt_updates WHERE board_id=$1 AND seq>$2 ORDER BY seq", [board, from])
+      if (rows.length !== head.seq-from) throw new Error("Non-contiguous board update log")
+      for (const { delta } of rows) updates.push(delta)
     }
+    // The row lock protects this complete, committed prefix. Let a fresh
+    // browser decode it in parallel with a cold replica rebuilding its doc.
+    if (reload && updates.length) replay?.(updates)
+    if (reload) cache.replace(load(), { ...head, seq: from })
+    for (const update of updates) Y.applyUpdate(cache.doc, update)
+    cache.seq = head.seq
     if (updates.length || reset) {
       this.notify({ board, generation: head.generation, seq: cache.seq,
-        delta: updates.length === 1 ? updates[0] : updates.length ? Y.mergeUpdates(updates) : undefined }, false)
+        // Cold join has no listeners yet. Merge only for an existing room.
+        get delta() { return updates.length > 1 ? Y.mergeUpdates(updates) : updates[0] } }, false)
     }
   }
 
-  private async execute<T>(board: string, cache: Cache, fn: (tx: Transaction) => T | Promise<T>, expected?: number): Promise<T> {
+  private async execute<T>(board: string, cache: Cache, fn: (tx: Transaction) => T | Promise<T>, expected?: number, replay?: Replay): Promise<T> {
     const db = await this.pool.connect()
     // First access may create rt_boards in this transaction. A validation
     // failure rolls that row back even if Yjs did not emit an update.
@@ -273,7 +278,7 @@ export class Store {
       const { rows } = await db.query<Head>("SELECT generation,seq,checkpoint FROM rt_boards WHERE board_id=$1 FOR UPDATE", [board])
       const head = rows[0]
       if (!head) throw new Fault(404, "Board no longer exists")
-      try { await this.catchUp(db, board, cache, head) }
+      try { await this.catchUp(db, board, cache, head, expected === head.generation ? replay : undefined) }
       catch (err) { mutated = true; throw err }
       if (expected !== undefined && expected !== head.generation) throw new Fault(409, "Stale board generation")
 

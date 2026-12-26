@@ -40,6 +40,15 @@ function packet(type: number, write: (e: enc.Encoder) => void) {
 function presencePacket(bytes: Uint8Array) {
   return packet(1, out => enc.writeVarUint8Array(out, bytes))
 }
+// y-websocket sync packet, Step 1, one-byte state vector, zero clients.
+const emptyHello = Buffer.from([0, sync.messageYjsSyncStep1, 1, 0])
+export function replayPackets(updates: readonly Uint8Array[], write: (frame: Uint8Array) => void) {
+  updates.forEach((update, i) => write(packet(0, out => {
+    // Only the last frame can signal "synced" to y-websocket.
+    enc.writeVarUint(out, i === updates.length - 1 ? sync.messageYjsSyncStep2 : sync.messageYjsUpdate)
+    enc.writeVarUint8Array(out, update)
+  })))
+}
 export function relayPresence(peer: Pick<Peer, "clientId" | "principal">, state: awareness.Awareness, bytes: Uint8Array) {
   const input = dec.createDecoder(bytes)
   if (bytes.length > 8192 || dec.readVarUint(input) !== 1) return
@@ -88,9 +97,11 @@ export async function createRealtime(config: Config) {
       void pub.publish(topic, JSON.stringify({ instance, ...event })).catch(() => {})
   }
 
-  function notice({ board, generation, seq, delta }: Notice, local: boolean) {
+  function notice(event: Notice, local: boolean) {
+    const { board, generation, seq } = event
     const room = rooms.get(board)
     if (room) {
+      const delta = event.delta
       const bytes = delta && packet(0, out => sync.writeUpdate(out, delta))
       for (const peer of room.peers) {
         if (peer.generation !== generation) peer.socket.close(4409, "Board restored")
@@ -174,7 +185,7 @@ export async function createRealtime(config: Config) {
     return parsed.data
   }
 
-  async function handle(peer: Peer, message: Uint8Array) {
+  async function handle(peer: Peer, message: Uint8Array, replied = false) {
     const room = rooms.get(peer.board)
     if (!room || !room.peers.has(peer)) return
     const input = dec.createDecoder(message)
@@ -189,7 +200,7 @@ export async function createRealtime(config: Config) {
     const step = dec.readVarUint(input)
     if (step === sync.messageYjsSyncStep1) {
       await store.run(peer.board, tx => {
-        send(peer.socket, packet(0, out => sync.readSyncStep1(input, out, tx.doc)))
+        if (!replied) send(peer.socket, packet(0, out => sync.readSyncStep1(input, out, tx.doc)))
         if (writer(peer.principal)) send(peer.socket, packet(0, out => sync.writeSyncStep1(out, tx.doc)))
       }, peer.generation)
     } else if (step === sync.messageYjsSyncStep2 || step === sync.messageYjsUpdate) {
@@ -228,6 +239,8 @@ export async function createRealtime(config: Config) {
     let pending = 0
     let frames = 0
     let rejected = false
+    let firstHello: Buffer | undefined
+    let replayed = false
     const reject = (err: unknown) => {
       rejected = true
       if (err instanceof Fault && err.status === 409) return socket.close(4409, "Board restored")
@@ -250,14 +263,19 @@ export async function createRealtime(config: Config) {
         if (socket.readyState !== WebSocket.OPEN) return
         peer = { socket, board, generation, token, principal, alive:true }
         join(peer)
-      }, generation)
+      }, generation, updates => {
+        if (!firstHello || socket.readyState !== WebSocket.OPEN) return
+        replayPackets(updates, frame => send(socket, frame))
+        replayed = true
+      })
     })().catch(reject)
     socket.on("message", (raw, binary) => {
       if (!binary || !(raw instanceof Buffer) || !raw.length) return socket.close(1003)
+      if (!peer && !frames && raw.equals(emptyHello)) firstHello = raw
       pending += raw.length
       if (++frames > 1024 || pending > 16 * 1024 * 1024) return socket.close(1013)
       queue = queue.then(async () => {
-        if (peer && !rejected) await handle(peer, raw)
+        if (peer && !rejected) await handle(peer, raw, replayed && raw === firstHello)
       }).catch(reject).finally(() => { pending -= raw.length; frames-- })
     })
     socket.on("pong", () => { if (peer) peer.alive = true })
