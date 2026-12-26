@@ -64,7 +64,9 @@ export async function createRealtime(config: Config) {
   const pool = new Pool({ connectionString: config.database, connectionTimeoutMillis: 5000 })
   pool.on("error", error => console.error("Idle database connection closed", error.message))
   const pub = new Redis(config.redis, { enableOfflineQueue:false })
-  const sub = new Redis(config.redis)
+  // Subscribe after INFO/SELECT have finished. An early SUBSCRIBE on a
+  // connecting client can put its startup checks into subscriber mode.
+  const sub = new Redis(config.redis, { lazyConnect:true, autoResubscribe:false })
   for (const client of [pub,sub]) client.on("error", error => console.warn("Redis unavailable", error.message))
   const publish = (event: object) => {
     if (pub.status === "ready")
@@ -102,7 +104,8 @@ export async function createRealtime(config: Config) {
       } else void store.refresh(data.board, data).catch(failed)
     } catch (err) { failed(err) }
   })
-  void sub.subscribe(topic).catch(failed)
+  sub.on("ready", () => { void sub.subscribe(topic).catch(failed) })
+  void sub.connect().catch(failed)
 
   function join(peer: Peer) {
     let room = rooms.get(peer.board)

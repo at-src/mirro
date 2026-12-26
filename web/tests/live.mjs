@@ -75,6 +75,8 @@ try {
     }),
   );
   console.log("6 independent browser contexts online");
+  await Promise.all(tabs.map(t => expect(t.locator(".people")).toHaveText(/\+1$/, {timeout: 10000})))
+  console.log("presence converged across all six accounts")
   async function write(page, i) {
     await page
       .getByRole("button", { name: "Sticky note", exact: true })

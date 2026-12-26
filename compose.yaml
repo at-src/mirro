@@ -1,0 +1,82 @@
+name: mirro
+x-storage: &storage
+  DATABASE_URL: postgresql://mirro:${POSTGRES_PASSWORD:?use a URL-safe password}@db:5432/mirro
+  REDIS_URL: redis://redis:6379/0
+  INTERNAL_SECRET: ${INTERNAL_SECRET:?provide the internal secret}
+x-api: &api
+  <<: *storage
+  REALTIME_URL: http://realtime:4000
+  ENABLE_EVAL: ${ENABLE_EVAL:-false}
+  JWT_SECRET: ${JWT_SECRET:?provide at least 32 characters}
+x-rt: &rt
+  build: ./realtime
+  restart: unless-stopped
+  environment:
+    <<: *storage
+    API_URL: http://api:8000
+  depends_on:
+    api: {condition: service_healthy}
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_USER: mirro
+      POSTGRES_DB: mirro
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U mirro"]
+      interval: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 3s
+      retries: 20
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      <<: *api
+      PASCAL_API_KEY: ${PASCAL_API_KEY:-}
+      PASCAL_BASE_URL: ${PASCAL_BASE_URL:-https://api.pascalai.tech/v1}
+      PASCAL_MODEL: ${PASCAL_MODEL:-whisper-1}
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=4)"]
+      interval: 5s
+      retries: 12
+  realtime: *rt
+  realtime2: *rt
+  worker:
+    build: ./api
+    restart: unless-stopped
+    command: python worker.py
+    environment:
+      <<: *api
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OPENAI_RESPONSE_FORMAT: ${OPENAI_RESPONSE_FORMAT:-json_schema}
+    depends_on:
+      - realtime
+  web:
+    build: ./web
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports: ["80:80","443:443"]
+    depends_on: [realtime,realtime2]
+    volumes: [caddydata:/data,caddyconfig:/config]
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:
+  caddyconfig:

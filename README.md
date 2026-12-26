@@ -1,0 +1,106 @@
+# Mirro
+
+A collaborative whiteboard for retrospectives, diagrams and planning. Create a board, invite someone as an editor or commenter, and open the same board in a second browser profile. The board menu next to the title contains templates, version history and PNG, SVG and PDF exports. The facilitator can group selected stickies, generate a diagram, summarize the board or attach design feedback to individual objects.
+
+![A retrospective with four editable frames](docs/retro.png)
+
+## Run with Docker Compose
+
+Use Docker with the Compose plugin. Copy `.env.example` to `.env`. Generate independent URL-safe values for POSTGRES_PASSWORD, INTERNAL_SECRET and JWT_SECRET (at least 32 characters each). Run `openssl rand -hex 32` three times or use an equivalent local password generator. Set ENABLE_EVAL=true for a dedicated assessment environment only. Keep secrets outside Git.
+
+```sh
+docker compose config -q
+docker compose up --build -d
+docker compose ps
+curl -fsS http://localhost/api/health
+```
+
+Open http://localhost, create an account and choose Retrospective. Postgres, Redis and Caddy use named volumes. Run `docker compose down` to stop the stack without discarding those volumes. The gateway serves the built React app and proxies only /api and /ws. Database and internal service ports stay inside Compose.
+
+For HTTPS on a host with a DNS name, point it at the host, allow 80 and 443, set SITE_ADDRESS to the hostname, and recreate the web service. Microphone access and service worker caching require a secure browser context such as HTTPS or localhost. Keep the web, HTTP API and WebSocket gateway on one origin. An external frontend alone cannot run the independent Python worker, PostgreSQL and Redis. Both realtime replicas share one machine in this configuration.
+
+### Optional provider credentials
+
+Set OPENAI_API_KEY, OPENAI_BASE_URL and OPENAI_MODEL for an OpenAI-compatible chat completions endpoint. The worker requests structured JSON. OPENAI_RESPONSE_FORMAT=json_object enables a compatibility mode. PASCAL_API_KEY, PASCAL_BASE_URL and PASCAL_MODEL configure OpenAI-shaped audio transcription. Only the API handles the microphone upload. The browser has no provider keys. See [provider configuration and data flow](api/README.md).
+
+Keep evaluation data disposable. Anyone reaching an enabled evaluation endpoint can mint board credentials. Disable it after judging. Protect the hostname, constrain provider spend and do not log socket query strings or invite links.
+
+## Run natively
+
+Requires Node 22, Python 3.12, PostgreSQL and Redis. Create an empty database. Export DATABASE_URL (postgresql://...), REDIS_URL, INTERNAL_SECRET and JWT_SECRET to all relevant processes. Set REALTIME_URL=http://127.0.0.1:4000 and API_URL=http://127.0.0.1:8000. Set ENABLE_EVAL=true for the tests. Service configuration is read from process environments. Use these commands in separate terminals from the repository root after dependency installation.
+
+```sh
+python -m venv .venv
+# Activate the environment first
+python -m pip install -r api/requirements.txt
+npm --prefix realtime ci
+npm --prefix web ci
+npm --prefix realtime run build
+
+python -m uvicorn main:app --app-dir api --port 8000
+node realtime/dist/main.js
+PORT=4001 node realtime/dist/main.js
+python api/worker.py
+npm --prefix web run dev -- --host 127.0.0.1
+```
+
+On PowerShell, set the second replica port with `$env:PORT=4001` in its own terminal. Open http://127.0.0.1:5173. Use `npm --prefix web run build` and `npm --prefix web run preview -- --host 127.0.0.1` for the offline-capable production bundle on port 4173.
+
+For a single native launch after both builds, use `python dev.py` in the virtual environment instead of starting the six application processes separately. It reads `.env` and optional `.local/native.env` (local database URLs). Process environment variables have highest precedence. Restart after changing credentials. Database servers must be running before launch.
+
+## Architecture
+
+```mermaid
+flowchart TD
+  Web[React, Konva, Yjs and IndexedDB] --> Gateway[Caddy]
+  Gateway -->|HTTP| API[FastAPI]
+  Gateway -->|WebSockets| RT[Node Yjs replicas A and B]
+  API -->|internal board commands| RT
+  RT <-->|presence and sequence announcements| Redis[Redis Pub/Sub]
+  API -->|job ID| Queue[Redis Streams]
+  Queue --> Worker[Python worker]
+  Worker -->|typed board edits| RT
+  RT -->|snapshots, updates and inverses| PG[(PostgreSQL)]
+  API -->|accounts, access, threads, job status| PG
+  Worker --> PG
+```
+
+- [Realtime implementation](realtime/README.md) describes conflict behavior, write authorization, cross-replica locking, compaction, restore and undo.
+- [HTTP API](api/CONTRACT.md) and [internal contracts](CONTRACT.md) define the document and service interfaces.
+- [Walkthrough](docs/walkthrough.md) traces the code with a timed demo.
+- [Benchmark](docs/benchmark.md) describes the 2,000-object measurements and limitations.
+
+## Assessment API
+
+With ENABLE_EVAL=true, POST /api/eval/session with no body returns board_id, owner_token, editor_token, commenter_token and viewer_token. Use Authorization: Bearer followed by the appropriate token on object routes. An evaluator can open `/board/{board_id}#token={token}` in a fresh browser context. The app puts this credential in tab-scoped storage and clears the fragment. Do not distribute that URL. Use Share in the editor for normal collaboration.
+
+| Method | Path | Contract |
+|---|---|---|
+| GET | /api/boards/{board_id}/objects | Returns an objects array |
+| POST | /api/boards/{board_id}/objects | Accepts type, x, y, w, h, text and returns id |
+| PATCH | /api/boards/{board_id}/objects/{id} | Accepts changed fields |
+
+Supported types are sticky, rect, ellipse, text, connector and frame. Owners and editors may change objects. Commenters may post discussions. Viewers can read. Board restoration and membership management require ownership.
+
+## Verification
+
+Tests create data. Use disposable instances. For Python tests DATABASE_URL must end in _test. For realtime integration set TEST_DATABASE_URL and TEST_REDIS_URL separately. The full API pipeline test uses a running local Node service, a matching INTERNAL_SECRET and MIRRO_TEST_REALTIME=1. See [API test notes](api/README.md).
+
+```sh
+(cd api && python -m pytest -q)
+npm --prefix realtime test
+cd web
+node tests/live.mjs
+node tests/product.mjs
+node src/canvas/tests/run.mjs
+node tests/benchmark.mjs
+```
+
+- live.mjs uses six Chrome contexts with distinct users. Set REPLICAS=2 against the development server to alternate between ports 4000 and 4001. It tests API edits, role restrictions, offline merge and restore.
+- product.mjs defaults to the production preview on port 4173. It registers users, shares a board, checks a mention and reply, and reloads offline.
+- The two browser flows default to installed Chrome. Set BASE_URL to the intended test origin. The isolated canvas and benchmark scripts use Playwright Chromium or CHROME_PATH.
+- [Local verification record](docs/checks.md) distinguishes local tests, simulated providers and outstanding public checks.
+
+## Operational limits
+
+The initial schema is created at startup under advisory locks. Existing installations need explicit migrations for future schema changes. Comments and inbox notifications use polling. Active sockets revalidate membership periodically and check writes individually. Revoking a link prevents new joins. Separately remove existing members. See [deployment checks](docs/checks.md) before publishing.
