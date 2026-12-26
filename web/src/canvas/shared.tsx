@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as Y from 'yjs'
 import type { Awareness } from 'y-protocols/awareness'
-import { replaceText } from './model'
+import { plainText, replaceText, textLimit } from './model'
 import type { Camera, Item, Items, Store } from './model'
 import { fill, font, fontSize } from './render'
 
@@ -98,7 +98,7 @@ export function TextEdit({store,item,cam,finish,undo,redo}:{
   const {x,y,zoom} = cam
   const frame = item.type === 'frame'
   const size = Math.max(12,fontSize(item)*zoom)
-  return <textarea ref={ref} className="mc-editor" aria-label="Edit text" defaultValue={item.text}
+  return <textarea ref={ref} className="mc-editor" aria-label="Edit text" defaultValue={item.text} maxLength={textLimit}
     style={{
       left:x + item.x*zoom, top:y + (item.y - (frame ? 28 : 0))*zoom,
       width:Math.max(100,item.w*zoom),height:Math.max(40,frame ? 34 : item.h*zoom),
@@ -106,7 +106,8 @@ export function TextEdit({store,item,cam,finish,undo,redo}:{
       fontFamily:font,fontSize:size,background:item.type === 'sticky'?fill(item):'#fff',
     }}
     onChange={e=>{
-      const next = e.currentTarget.value
+      const next = plainText(e.currentTarget.value)
+      if (next !== e.currentTarget.value) e.currentTarget.value = next
       store.doc?.transact(() => {
         if (text instanceof Y.Text) replaceText(text,next)
         else obj?.set('text',new Y.Text(next))

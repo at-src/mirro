@@ -106,6 +106,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     const observer = new ResizeObserver(()=>setSize({x:el.clientWidth,y:el.clientHeight}))
     observer.observe(el)
     const wheel = (e:WheelEvent) => {
+      // Keep native scrolling in the text editor and tool popovers.
+      if (e.target instanceof Element && e.target.closest('textarea,input,select,button,[role="toolbar"]')) return
       e.preventDefault()
       const r = el.getBoundingClientRect()
       const pos = {x:e.clientX-r.left,y:e.clientY-r.top}

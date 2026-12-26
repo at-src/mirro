@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type * as Y from "yjs";
+import { textLimit } from "./canvas/model";
 import {
   AtSign,
   Link2,
@@ -589,16 +590,17 @@ export function Recorder({
     [],
   );
   async function start() {
+    let stream: MediaStream | undefined;
     try {
       set("Requesting microphone…");
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!active.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
       const r = (recorder.current = new MediaRecorder(stream));
       r.ondataavailable = async (e) => {
-        stream.getTracks().forEach((t) => t.stop());
+        r.stream.getTracks().forEach((t) => t.stop());
         if (!active.current) return;
         set("Transcribing…");
         try {
@@ -612,6 +614,10 @@ export function Recorder({
             prefix + "/transcribe",
             data,
           );
+          if (result.text.length > textLimit)
+            throw new Error(
+              "Transcription is too long for one sticky. Try a shorter recording.",
+            );
           if (active.current) {
             insert(result.text);
             close();
@@ -624,6 +630,8 @@ export function Recorder({
       r.start();
       set("Recording");
     } catch (e) {
+      // Permission may have been granted even when recorder initialization fails.
+      stream?.getTracks().forEach((t) => t.stop());
       report(e);
       set("Ready");
     }

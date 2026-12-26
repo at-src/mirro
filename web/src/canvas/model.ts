@@ -18,6 +18,19 @@ export type Store = Y.Map<Y.Map<unknown>>
 export type Items = Map<string, Item>
 export type Camera = Point & { zoom: number }
 
+// randomUUID requires HTTPS. getRandomValues works on an HTTP preview too.
+export function randomId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2,'0')).join('')
+}
+
+export const textLimit = 100_000
+// Unicode mode matches isolated UTF-16 surrogates without breaking pairs.
+export function plainText(value:string) {
+  return value.replace(/\0/g,'').replace(/[\ud800-\udfff]/gu,'\ufffd')
+}
+
 export const colors: Record<Kind, string> = {
   sticky: '#ffeb99', rect: '#d9e8ff', ellipse: '#e7ddff', frame: '#efeff5',
   connector: '#424150', text: '#292736',
@@ -28,13 +41,13 @@ export const sizes: Record<Kind, [number, number]> = {
 }
 export function makeItem(type: Kind, x: number, y: number, patch: Partial<Item> = {}): Item {
   const [w, h] = sizes[type]
-  return { id: crypto.randomUUID(), x, y, w, h, type, text: type === 'frame' ? 'Frame' : '', color: colors[type], ...patch }
+  return { id: randomId(), x, y, w, h, type, text: type === 'frame' ? 'Frame' : '', color: colors[type], ...patch }
 }
 
 export function insert(store: Store, item: Item) {
   const obj = new Y.Map<unknown>()
   for (const [key, value] of Object.entries(item)) {
-    if (value !== undefined) obj.set(key, key === 'text' ? new Y.Text(item.text) : value)
+    if (value !== undefined) obj.set(key, key === 'text' ? new Y.Text(plainText(item.text)) : value)
   }
   store.set(item.id, obj)
 }
@@ -137,7 +150,7 @@ export function frameContents(ids: string[], items: Items) {
 }
 
 export function duplicate(list: Item[], offset: Point) {
-  const ids = new Map(list.map(r => [r.id, crypto.randomUUID()]))
+  const ids = new Map(list.map(r => [r.id, randomId()]))
   const remap = (id?: string) => id ? ids.get(id) : undefined
   return list.map(r => ({
     ...r, id: ids.get(r.id)!, x:r.x + offset.x, y:r.y + offset.y,

@@ -23,6 +23,10 @@ try {
   page.on('console',msg=>{if(msg.type()==='error') console.error(msg.text())})
   const root = server.resolvedUrls.local[0]
   await page.goto(root+'src/canvas/tests/fixture.html',{waitUntil:'domcontentloaded',timeout:60000})
+  assert.equal(await page.evaluate(async () => {
+    const { plainText } = await import('/src/canvas/model.ts')
+    return plainText('X\0\ud800Y🧪Z\udc00')
+  }), 'X\ufffdY🧪Z\ufffd')
   const tool = name => page.locator('[data-tool="'+name+'"]').click()
   const board = () => page.evaluate(()=>window.board())
   async function drag(x,y,a,b) {

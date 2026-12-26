@@ -14,6 +14,7 @@ import {
   CloudCheck,
 } from "lucide-react";
 import Canvas, { type CanvasHandle } from "./canvas";
+import { randomId } from "./canvas/model";
 import {
   api,
   ApiError,
@@ -32,13 +33,25 @@ import { Discussion, Sharing, Versions, Facilitator, Recorder } from "./Panels";
 import type { Comment } from "./Panels";
 
 type Meta = { board: Board; generation: number };
+type CachedMeta = Meta & { partition?: string };
+const writable = (board: Board) => ["owner", "editor"].includes(board.role);
+const partitionOf = (meta: CachedMeta) =>
+  meta.partition ?? String(meta.generation);
+
+// Quarantine rejected drafts without deleting them. A later grant must never
+// republish changes that were refused under an earlier permission.
+function archive(key: string, partition: string) {
+  localStorage.setItem(key + ":previous", partition);
+  localStorage.removeItem(key);
+}
+
 type Props = {
   id: string;
   user: User;
   metadata: Promise<Meta | { error: unknown }>;
 };
 export default function Editor({ id, user, metadata }: Props) {
-  const [meta, set] = useState<Meta>();
+  const [meta, set] = useState<CachedMeta>();
   const [error, fail] = useState<unknown>();
   const key = "mirro:board:" + user.id + ":" + id;
   useEffect(() => {
@@ -46,21 +59,36 @@ export default function Editor({ id, user, metadata }: Props) {
     async function load() {
       try {
         const initial = await metadata;
+        if (closed) return;
         if ("error" in initial) throw initial.error;
         const { board, generation } = initial;
-        const old = localStorage.getItem(key);
-        if (old && JSON.parse(old).generation !== generation)
-          localStorage.setItem(
-            key + ":previous",
-            String(JSON.parse(old).generation),
-          );
-        localStorage.setItem(key, JSON.stringify({ board, generation }));
-        if (!closed) set({ board, generation });
+        const old: CachedMeta | null = JSON.parse(
+          localStorage.getItem(key) || "null",
+        );
+        let partition = String(generation);
+        if (old) {
+          const previous = partitionOf(old);
+          if (old.generation !== generation) {
+            localStorage.setItem(key + ":previous", previous);
+          } else if (writable(old.board) && !writable(board)) {
+            archive(key, previous);
+            partition += ":" + randomId();
+          } else partition = previous;
+        } else if (localStorage.getItem(key + ":previous")) {
+          partition += ":" + randomId();
+        }
+        const next = { board, generation, partition };
+        localStorage.setItem(key, JSON.stringify(next));
+        set(next);
       } catch (e) {
         if (closed) return;
         const local = localStorage.getItem(key);
         if (local && !(e instanceof ApiError)) set(JSON.parse(local));
-        else fail(e);
+        else {
+          if (local && e instanceof ApiError && [403, 404].includes(e.status))
+            archive(key, partitionOf(JSON.parse(local)));
+          fail(e);
+        }
       }
     }
     load();
@@ -81,19 +109,39 @@ export default function Editor({ id, user, metadata }: Props) {
         )}
       </div>
     );
-  return <Room {...meta} user={user} cacheKey={key} />;
+  return (
+    <Room {...meta} partition={partitionOf(meta)} user={user} cacheKey={key} />
+  );
 }
 function Room({
   user,
   board,
   generation,
+  partition,
   cacheKey,
-}: Meta & { user: User; cacheKey: string }) {
+}: Meta & { user: User; cacheKey: string; partition: string }) {
   const prefix = "/boards/" + board.id;
   const handle = useRef<CanvasHandle>(null);
-  const canEdit = ["owner", "editor"].includes(board.role);
+  const canEdit = writable(board);
   const canComment = board.role !== "viewer";
   const [name, rename] = useState(board.name);
+  const savedName = useRef(board.name);
+  const pendingRename = useRef(Promise.resolve());
+  function saveName() {
+    if (!canEdit) return;
+    // Serialize rapid blurs and compare to the most recent confirmed name.
+    pendingRename.current = pendingRename.current.then(async () => {
+      try {
+        if (name !== savedName.current) {
+          const result = await api<Board>(prefix, { name }, "PATCH");
+          savedName.current = result.name;
+        }
+      } catch (error) {
+        report(error);
+      }
+      rename((current) => (current === name ? savedName.current : current));
+    });
+  }
   const [online, setOnline] = useState(false);
   const [ready, setReady] = useState(false);
   const [thread, setThread] = useState(
@@ -118,14 +166,18 @@ function Room({
   }, [data]);
   useEffect(() => {
     const doc = new Y.Doc();
-    const store = new IndexeddbPersistence(cacheKey + ":" + generation, doc);
+    const store = new IndexeddbPersistence(cacheKey + ":" + partition, doc);
     const wsUrl =
       location.origin.replace(/^http/, "ws") +
       (import.meta.env.DEV && location.search.includes("replica=2")
         ? "/ws2"
         : "/ws");
     const provider = new WebsocketProvider(wsUrl, board.id, doc, {
-      params: { generation: String(generation), token: token() },
+      params: {
+        generation: String(generation),
+        role: board.role,
+        token: token(),
+      },
       disableBc: true,
       connect: false,
       maxBackoffTime: 3500,
@@ -156,8 +208,9 @@ function Room({
       if (status !== "connected") setOnline(false);
     });
     provider.on("connection-close", (event) => {
-      if (!closed && event && [4409, 4403, 4401].includes(event.code)) {
+      if (!closed && event && [4409, 4403, 4401, 4400].includes(event.code)) {
         provider.shouldConnect = false;
+        if (event.code === 4400) archive(cacheKey, partition);
         if (event.code === 4401) location.replace("/");
         else location.reload();
       }
@@ -190,7 +243,15 @@ function Room({
       store.destroy();
       doc.destroy();
     };
-  }, [cacheKey, generation, board.id, user.id, user.name]);
+  }, [
+    cacheKey,
+    generation,
+    partition,
+    board.id,
+    board.role,
+    user.id,
+    user.name,
+  ]);
   useEffect(() => {
     if (!ready || !session) return;
     const key = "template:" + board.id;
@@ -241,14 +302,12 @@ function Room({
           aria-label="Board name"
           value={name}
           readOnly={!canEdit}
+          maxLength={120}
           onChange={(e) => rename(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();
           }}
-          onBlur={() => {
-            if (name !== board.name && canEdit)
-              api(prefix, { name }, "PATCH").catch(report);
-          }}
+          onBlur={saveName}
         />
         <button aria-label="Board menu" onClick={() => toggle(!menu)}>
           <ChevronDown />
@@ -344,7 +403,7 @@ function Room({
       </header>
       {old && (
         <div className="recovery row">
-          Board restored. Earlier local edits are kept separately.
+          Earlier local edits are kept separately from this board.
           <button onClick={recover}>Download previous copy</button>
           <button
             onClick={() => {

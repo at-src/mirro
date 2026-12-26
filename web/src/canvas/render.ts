@@ -41,7 +41,7 @@ function wrap(r: Item) {
   }
   if (lines.length > n) {
     lines.length = n
-    lines[n-1] = lines[n-1].slice(0,-1) + '…'
+    lines[n-1] = Array.from(lines[n-1]).slice(0,-1).join('') + '…'
   }
   labels.set(r,lines)
   return lines
