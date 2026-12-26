@@ -449,9 +449,43 @@ button.active,
   border: 0;
   box-shadow: none;
 }
-.dashbody header .logo,
-.mobile {
+.dashbody header .logo {
   display: none;
+}
+.workspaceDrawer {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  max-width: none;
+  max-height: none;
+  color: var(--ink);
+}
+.workspaceDrawer::backdrop {
+  background: #15102352;
+}
+body:has(.workspaceDrawer[open]) {
+  overflow: hidden;
+}
+.workspaceDrawer .sidebar {
+  width: min(88vw, 310px);
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+.workspaceDrawer .closeDrawer {
+  position: absolute;
+  top: 18px;
+  right: 16px;
+}
+.workspaceDrawer button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.workspaceDrawer .logout span {
+  position: static;
+  background: none;
+  color: inherit;
+  padding: 0;
+  font-size: inherit;
+  visibility: visible;
 }
 .dashbody article {
   width: min(90%, 1100px);
@@ -833,19 +867,37 @@ progress {
   .auth form {
     padding: 48px 0;
   }
-  .people,
-  .sidebar {
+  .people {
     display: none;
   }
-  .dashbody header .logo,
-  .mobile {
+  .dashbody header .logo {
     display: flex;
+  }
+  .dashbody > header {
+    padding: 10px;
+    gap: 4px;
   }
   .dashbody > header .row {
     min-width: 0;
+    flex: 1;
+    gap: 6px;
   }
   .dashbody header input {
-    width: 100px;
+    padding-inline: 4px;
+  }
+  .dashbody > header > button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .boardHeading {
+    flex-wrap: wrap;
+  }
+  .boardHeading h1 {
+    flex: 1 0 120px;
+    max-width: 100%;
+  }
+  .boardHeading h1:has(+ button:not(.primary)) {
+    flex-basis: 100%;
   }
   .templates {
     grid-template-columns: 1fr;
@@ -878,5 +930,11 @@ progress {
   }
   .dashbody article {
     margin-top: 24px;
+  }
+}
+@media (max-width: 420px) {
+  .dashbody header .logo {
+    font-size: 0;
+    gap: 0;
   }
 }

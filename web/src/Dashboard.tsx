@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bell,
   ChevronRight,
@@ -6,11 +6,13 @@ import {
   Ellipsis,
   LayoutGrid,
   LogOut,
+  Menu,
   Pencil,
   Plus,
   Search,
   Trash2,
   Users,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -191,25 +193,19 @@ function WorkspaceActions({
   );
 }
 
-function LogoutButton({ mobile = false }: { mobile?: boolean }) {
-  return (
-    <button
-      className={mobile ? "mobile logout" : "push logout"}
-      aria-label="Log out"
-      onClick={logout}
-    >
-      {mobile ? (
-        "Log out"
-      ) : (
-        <>
-          <LogOut />
-          <span aria-hidden="true">Log out</span>
-        </>
-      )}
-    </button>
-  );
-}
+const phone = window.matchMedia("(max-width: 680px)");
+
 export default function Dashboard({ user }: { user: User }) {
+  const drawer = useRef<HTMLDialogElement>(null);
+  const [mobile, setMobile] = useState(phone.matches);
+  useEffect(() => {
+    function resize() {
+      drawer.current?.close();
+      setMobile(phone.matches);
+    }
+    phone.addEventListener("change", resize);
+    return () => phone.removeEventListener("change", resize);
+  }, []);
   const [filter, setFilter] = useState("");
   const [workspace, setWorkspace] = useState("");
   const [dialog, set] = useState("");
@@ -274,62 +270,107 @@ export default function Dashboard({ user }: { user: User }) {
       blank: "New board",
     } as Record<string, string>
   )[dialog];
+  function selectWorkspace(id: string) {
+    setFilter(id);
+    drawer.current?.close();
+  }
+  const sidebar = (
+    <aside className="sidebar">
+      {mobile && (
+        <button
+          className="closeDrawer"
+          aria-label="Close workspaces"
+          onClick={() => drawer.current?.close()}
+        >
+          <X />
+        </button>
+      )}
+      <Logo />
+      <button
+        className={!current ? "active" : ""}
+        onClick={() => selectWorkspace("")}
+      >
+        <LayoutGrid />
+        All boards
+      </button>
+      <div className="row">
+        <small>WORKSPACES</small>
+        <button
+          className="push"
+          title="New workspace"
+          onClick={() => {
+            drawer.current?.close();
+            create("space");
+          }}
+        >
+          <Plus />
+        </button>
+      </div>
+      <div className="workspaceList">
+        {spaces?.workspaces.map((w) => (
+          <div
+            key={w.id}
+            className={"workspaceRow" + (filter === w.id ? " active" : "")}
+          >
+            <button
+              aria-label={w.name}
+              aria-pressed={filter === w.id}
+              title={w.name}
+              onClick={() => selectWorkspace(w.id)}
+            >
+              <span className="tile">{w.name[0]}</span>
+              <span>{w.name}</span>
+            </button>
+            {w.owner_id === user.id && (
+              <WorkspaceActions
+                space={w}
+                open={(action) => {
+                  drawer.current?.close();
+                  setWorkspace(w.id);
+                  set(action);
+                }}
+              />
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="user row">
+        <Avatar name={user.name} />
+        <b>{user.name}</b>
+        <button className="push logout" aria-label="Log out" onClick={logout}>
+          <LogOut />
+          <span aria-hidden="true">Log out</span>
+        </button>
+      </div>
+    </aside>
+  );
   return (
     <main className="dash">
-      <aside className="sidebar">
-        <Logo />
-        <button
-          className={!current ? "active" : ""}
-          onClick={() => setFilter("")}
+      {mobile ? (
+        <dialog
+          ref={drawer}
+          className="workspaceDrawer"
+          aria-label="Workspaces"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) e.currentTarget.close();
+          }}
         >
-          <LayoutGrid />
-          All boards
-        </button>
-        <div className="row">
-          <small>WORKSPACES</small>
-          <button
-            className="push"
-            title="New workspace"
-            onClick={() => create("space")}
-          >
-            <Plus />
-          </button>
-        </div>
-        <div className="workspaceList">
-          {spaces?.workspaces.map((w) => (
-            <div
-              key={w.id}
-              className={"workspaceRow" + (filter === w.id ? " active" : "")}
-            >
-              <button
-                aria-label={w.name}
-                aria-pressed={filter === w.id}
-                title={w.name}
-                onClick={() => setFilter(w.id)}
-              >
-                <span className="tile">{w.name[0]}</span>
-                <span>{w.name}</span>
-              </button>
-              {w.owner_id === user.id && (
-                <WorkspaceActions
-                  space={w}
-                  open={(action) => {
-                    setWorkspace(w.id);
-                    set(action);
-                  }}
-                />
-              )}
-            </div>
-          ))}
-        </div>
-        <div className="user row">
-          <Avatar name={user.name} />
-          <b>{user.name}</b>
-          <LogoutButton />
-        </div>
-      </aside>
+          {sidebar}
+        </dialog>
+      ) : (
+        sidebar
+      )}
       <section className="dashbody">
         <header>
+          {mobile && (
+            <button
+              aria-label="Open workspaces"
+              aria-haspopup="dialog"
+              onClick={() => drawer.current?.showModal()}
+            >
+              <Menu />
+            </button>
+          )}
           <div className="row">
             <Logo />
             <Search />
@@ -341,10 +382,9 @@ export default function Dashboard({ user }: { user: User }) {
             />
           </div>
           <Inbox />
-          <LogoutButton mobile />
         </header>
         <article>
-          <div className="row">
+          <div className="row boardHeading">
             <h1>{current?.name || "All boards"}</h1>
             {current?.owner_id === user.id && (
               <button onClick={() => set("members")}>
