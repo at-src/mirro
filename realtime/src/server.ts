@@ -40,12 +40,14 @@ function packet(type: number, write: (e: enc.Encoder) => void) {
 function presencePacket(bytes: Uint8Array) {
   return packet(1, out => enc.writeVarUint8Array(out, bytes))
 }
-function relayPresence(peer: Peer, state: awareness.Awareness, bytes: Uint8Array) {
+export function relayPresence(peer: Pick<Peer, "clientId" | "principal">, state: awareness.Awareness, bytes: Uint8Array) {
   const input = dec.createDecoder(bytes)
   if (bytes.length > 8192 || dec.readVarUint(input) !== 1) return
   const id = dec.readVarUint(input)
   const clock = dec.readVarUint(input)
-  if (id > 0xffffffff || clock > Number.MAX_SAFE_INTEGER - 1) return
+  // Yjs ignores the initial clock-zero announcement. Claiming this ID
+  // before Yjs records its metadata breaks a concurrent replica query.
+  if (id > 0xffffffff || clock === 0 || clock > Number.MAX_SAFE_INTEGER - 1) return
   const raw = JSON.parse(dec.readVarString(input))
   if (raw !== null && typeof raw !== "object") return
   if (peer.clientId === undefined && !state.states.has(id)) peer.clientId = id
