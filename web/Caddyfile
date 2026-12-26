@@ -1,18 +1,45 @@
+{
+	admin off
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete token
+				}
+			}
+		}
+	}
+}
+
 {$SITE_ADDRESS::80} {
-  encode zstd gzip
-  handle /api/* {
-    reverse_proxy api:8000
-  }
-  handle /ws/* {
-    reverse_proxy realtime:4000 realtime2:4000 {
-      lb_policy round_robin
-      max_fails 2
-      fail_duration 10s
-    }
-  }
-  handle {
-    root * /srv
-    try_files {path} /index.html
-    file_server
-  }
+	bind {$GATEWAY_BIND:0.0.0.0}
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+	}
+	handle /api/* {
+		request_body {
+			max_size 12MB
+		}
+		reverse_proxy {$API_UPSTREAM:api:8000}
+	}
+	handle /ws/* {
+		reverse_proxy {$RT_PRIMARY:realtime:4000} {$RT_SECONDARY:realtime2:4000} {
+			lb_policy round_robin
+			lb_try_duration 4s
+			max_fails 1
+			fail_duration 2s
+		}
+	}
+	handle /internal/* {
+		respond 404
+	}
+	handle {
+		root * "{$STATIC_ROOT:/srv}"
+		try_files {path} /index.html
+		file_server
+	}
 }

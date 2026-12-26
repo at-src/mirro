@@ -57,3 +57,29 @@ jobs:
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL"
           node tests/live.mjs
           node tests/product.mjs
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: mirro-ci
+      BASE_URL: http://127.0.0.1
+      ENABLE_EVAL: 'true'
+      INTERNAL_SECRET: ephemeral-internal-credential-for-ci
+      JWT_SECRET: ephemeral-runner-test-signing-material
+      POSTGRES_PASSWORD: ephemeral
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm --prefix web ci
+      - name: Build and boot the entire stack
+        run: |
+          docker compose config -q
+          docker compose up --build --wait --wait-timeout 180
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/api/health"
+          node web/tests/blackbox.mjs
+      - name: Verify named volumes survive container recreation
+        run: |
+          python tests/compose_persistence.py
+      - if: always()
+        run: docker compose down --timeout 120
