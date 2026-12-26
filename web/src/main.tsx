@@ -1,4 +1,4 @@
-import { useEffect, useState, lazy, Suspense } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ArrowRight, MousePointer2, Star } from "lucide-react";
@@ -45,7 +45,6 @@ function openBoard(id: string) {
   };
 }
 const opening = boardId && token() ? openBoard(boardId) : null;
-const Editor = lazy(async () => (await opening?.editor) ?? loadEditor());
 
 function Auth() {
   const [register, setRegister] = useState(false);
@@ -171,6 +170,14 @@ function Auth() {
 }
 function Account() {
   const { data, error } = useData<User>("/me");
+  const [bundle, setBundle] = useState<Awaited<ReturnType<typeof loadEditor>>>();
+  const [bundleError, setBundleError] = useState<unknown>();
+  useEffect(() => {
+    // Subscribe while /me is pending. A lazy boundary mounted after /me
+    // otherwise delays displaying even an already-downloaded editor.
+    if (opening) void opening.editor.then(module => module ?? loadEditor())
+      .then(setBundle, setBundleError);
+  }, []);
   const [joinError, setError] = useState("");
   const cache = "mirro:account:" + token().slice(-24);
   useEffect(() => {
@@ -196,13 +203,11 @@ function Account() {
       </div>
     );
   if (!user || share) return <div className="center">Opening Mirro…</div>;
-  return opening ? (
-    <Suspense fallback={<div className="center">Opening canvas…</div>}>
-      <Editor id={opening.id} metadata={opening.metadata} user={user} />
-    </Suspense>
-  ) : (
-    <Dashboard user={user} />
-  );
+  if (!opening) return <Dashboard user={user} />;
+  if (bundleError) return <ErrorBox error={bundleError} />;
+  if (!bundle) return <div className="center">Opening canvas…</div>;
+  const Editor = bundle.default;
+  return <Editor id={opening.id} metadata={opening.metadata} user={user} />;
 }
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={query}>
@@ -213,12 +218,26 @@ createRoot(document.getElementById("root")!).render(
 async function installOfflineShell() {
   // Don't compete with the first navigation for bandwidth while precaching
   // optional export and font assets. Failure must not prevent online editing.
+  if (opening) {
+    await new Promise<void>((resolve) => {
+      // Still install the shell if the initial board is no longer accessible.
+      const timer = window.setTimeout(done, 5000);
+      function done() {
+        window.clearTimeout(timer);
+        window.removeEventListener("mirro:canvas-ready", done);
+        resolve();
+      }
+      window.addEventListener("mirro:canvas-ready", done);
+    });
+    await new Promise<void>((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done())),
+    );
+  }
   if (document.readyState !== "complete") {
     await new Promise<void>((done) =>
       window.addEventListener("load", () => done(), { once: true }),
     );
   }
-  if (opening) await Promise.all([opening.editor, opening.metadata]);
   await navigator.serviceWorker.register("/sw.js");
 }
 if (import.meta.env.PROD && "serviceWorker" in navigator)

@@ -6,6 +6,7 @@ const base = process.env.BASE_URL || "http://127.0.0.1:5173";
 const browsers = [];
 const post = async (path, token, body, method = "POST", status = 200) => {
   const res = await fetch(base + "/api" + path, {
+    signal: AbortSignal.timeout(22000),
     method,
     headers: {
       "content-type": "application/json",
@@ -225,7 +226,11 @@ try {
       }),
     ),
   );
-  await expect.poll(texts).toEqual(restoredTexts);
+  // Once all six sockets have joined the new generation, the first read
+  // must already agree. Never poll past a stale or resurrected edit.
+  const startRead = performance.now();
+  assert.deepEqual(await texts(), restoredTexts);
+  console.log("First read after all six rejoined (ms)", Math.round(performance.now()-startRead));
   const previous = JSON.parse(
     (await download(offline, "Download previous copy")).toString("utf8"),
   );

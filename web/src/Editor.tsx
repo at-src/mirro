@@ -34,6 +34,10 @@ import type { Comment } from "./Panels";
 
 type Meta = { board: Board; generation: number };
 type CachedMeta = Meta & { partition?: string };
+// Start the local storage lookup while authentication is in flight. Only
+// overlap the socket handshake with creating a brand-new local database.
+// Existing drafts must finish loading before we advertise a state vector.
+const databases = indexedDB.databases?.().catch(() => undefined);
 const writable = (board: Board) => ["owner", "editor"].includes(board.role);
 const partitionOf = (meta: CachedMeta) =>
   meta.partition ?? String(meta.generation);
@@ -166,7 +170,8 @@ function Room({
   }, [data]);
   useEffect(() => {
     const doc = new Y.Doc();
-    const store = new IndexeddbPersistence(cacheKey + ":" + partition, doc);
+    const dbName = cacheKey + ":" + partition;
+    const store = new IndexeddbPersistence(dbName, doc);
     const wsUrl =
       location.origin.replace(/^http/, "ws") +
       (import.meta.env.DEV && location.search.includes("replica=2")
@@ -225,11 +230,19 @@ function Room({
     }
     window.addEventListener("offline", offline);
     window.addEventListener("online", reconnect);
+    let started = false;
+    databases?.then((known) => {
+      if (closed || store.synced || !navigator.onLine || !known) return;
+      if (!known.some((entry) => entry.name === dbName)) {
+        started = true;
+        provider.connect();
+      }
+    });
     store.whenSynced.then(() => {
       if (closed) return;
       setSession({ doc, provider });
       if (doc.getMap("objects").size || !navigator.onLine) setReady(true);
-      provider.connect();
+      if (!started && navigator.onLine) provider.connect();
     });
     const timeout = setTimeout(() => {
       if (!closed) setReady(true);
@@ -254,6 +267,7 @@ function Room({
   ]);
   useEffect(() => {
     if (!ready || !session) return;
+    window.dispatchEvent(new Event("mirro:canvas-ready"));
     const key = "template:" + board.id;
     const preset = sessionStorage.getItem(key);
     const timer = setTimeout(() => {
