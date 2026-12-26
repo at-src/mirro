@@ -10,7 +10,7 @@ Use Docker with the Compose plugin. Copy `.env.example` to `.env`. Generate inde
 
 ```sh
 docker compose config -q
-docker compose up --build -d
+docker compose up --build --wait --wait-timeout 180
 docker compose ps
 curl -fsS http://localhost/api/health
 ```
@@ -69,6 +69,8 @@ flowchart TD
 - [HTTP API](api/CONTRACT.md) and [internal contracts](CONTRACT.md) define the document and service interfaces.
 - [Walkthrough](docs/walkthrough.md) traces the code with a timed demo.
 - [Benchmark](docs/benchmark.md) describes the 2,000-object measurements and limitations.
+- [Worker recovery](docs/worker.md) covers delivery, replay, charge limits and crash handling.
+- [Release checks](docs/release.md) covers the isolated fault lab and deployment gates.
 
 ## Assessment API
 
@@ -96,7 +98,8 @@ node src/canvas/tests/run.mjs
 node tests/benchmark.mjs
 ```
 
-- live.mjs uses six Chrome contexts with distinct users. Set REPLICAS=2 against the development server to alternate between ports 4000 and 4001. It tests API edits, role restrictions, offline merge and restore.
+- Set BASE_URL to a disposable origin, then run `node tests/blackbox.mjs` from web/ for the public HTTP and WebSocket checks. Ten distinct account credentials exercise the REST and CRDT paths.
+- live.mjs uses six Chrome contexts with distinct users. Set SIX_BROWSERS=1 for six browser processes or REPLICAS=2 against the development server to alternate between ports 4000 and 4001. It tests API edits, role restrictions, offline merge and restore.
 - product.mjs defaults to the production preview on port 4173. It registers users, shares a board, checks a mention and reply, and reloads offline.
 - The two browser flows default to installed Chrome. Set BASE_URL to the intended test origin. The isolated canvas and benchmark scripts use Playwright Chromium or CHROME_PATH.
 - [Local verification record](docs/checks.md) distinguishes local tests, simulated providers and outstanding public checks.

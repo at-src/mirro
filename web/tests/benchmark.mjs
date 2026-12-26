@@ -2,6 +2,7 @@
 import { chromium } from '@playwright/test'
 import os from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
+import {readFile,writeFile} from 'node:fs/promises'
 
 const base = process.env.BASE_URL || 'http://127.0.0.1:4173'
 const seed = process.env.SEED_URL || base
@@ -20,6 +21,11 @@ function object(i) {
     h:type==='connector'?65:114, text:'Idea '+(i+1)}
 }
 async function prepare() {
+  const temporary = process.env.SEED_FILE
+  if(temporary && !process.env.SEED_ONLY){
+    const data=JSON.parse(await readFile(temporary,'utf8'))
+    return data
+  }
   if (process.env.BOARD_ID && process.env.OWNER_TOKEN) {
     return {board_id:process.env.BOARD_ID,owner_token:process.env.OWNER_TOKEN}
   }
@@ -37,6 +43,10 @@ async function prepare() {
   }))
   const {objects}=await api(path,{headers})
   if(new Set(objects.map(r=>r.id)).size!==count) throw Error('Expected 2000 distinct objects')
+  if(temporary && process.env.SEED_ONLY){
+    await writeFile(temporary,JSON.stringify({board_id:session.board_id,owner_token:session.owner_token}),{flag:'wx',mode:0o600})
+    process.exit(0)
+  }
   return session
 }
 
@@ -57,6 +67,14 @@ async function trial(){
     // Timestamp inside the page. Waiting for Playwright's next visibility poll
     // before starting the frame clock would fold automation latency into paint.
     await page.addInitScript(count=>{
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args)
+          performance.mark('socket-start')
+          this.addEventListener('open',()=>performance.mark('socket-open'),{once:true})
+          this.addEventListener('message',()=>performance.mark('socket-data'),{once:true})
+        }
+      }
       const marks=new PerformanceObserver(entries=>{
         if(!entries.getEntriesByName('mirro:rendered:'+count).length)return
         marks.disconnect()
@@ -70,7 +88,13 @@ async function trial(){
     const loading=await page.evaluate(count=>{
       const mark=performance.getEntriesByName('mirro:rendered:'+count)[0]
       const painted=performance.getEntriesByName('mirro:painted')[0]
-      return {drawMs:Math.round(mark.startTime),afterPaintMs:Math.round(painted.startTime)}
+      const resources=performance.getEntriesByType('resource')
+      const done=pattern=>Math.round(Math.max(0,...resources.filter(r=>pattern.test(new URL(r.name).pathname)).map(r=>r.responseEnd)))
+      const time=name=>Math.round(performance.getEntriesByName(name)[0]?.startTime||0)
+      return {drawMs:Math.round(mark.startTime),afterPaintMs:Math.round(painted.startTime),
+        socketStart:time('socket-start'),socketOpen:time('socket-open'),firstMessage:time('socket-data'),
+        htmlMs:Math.round(performance.getEntriesByType('navigation')[0].responseEnd),
+        editorMs:done(/\/assets\/Editor-.*\.js$/), authMs:done(/\/api\/me$/), stateMs:done(/\/state$/)}
     },count)
 
     await page.locator('[data-tool=pan]').click()
@@ -104,7 +128,19 @@ async function trial(){
         cameraUpdates,frames:frames.length}
     })
     await page.mouse.up()
-    console.log({...loading,...panning})
+    console.log({context:'fresh',...loading,...panning})
+    if(process.env.WARM){
+      await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>true))
+      await page.reload({waitUntil:'commit'})
+      await page.waitForFunction(()=>performance.getEntriesByName('mirro:painted').length>0)
+      await page.locator('.status[title="Connected"]').waitFor()
+      console.log(await page.evaluate(count=>({
+        context:'warm',
+        drawMs:Math.round(performance.getEntriesByName('mirro:rendered:'+count)[0].startTime),
+        afterPaintMs:Math.round(performance.getEntriesByName('mirro:painted')[0].startTime),
+        browserHeapBytes:performance.memory?.usedJSHeapSize
+      }),count))
+    }
   } finally {await context.close()}
 }
 

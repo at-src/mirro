@@ -1,6 +1,40 @@
 # Canvas load and navigation
 
-The benchmark opens a real board through the application, using a fresh browser context per trial. These local measurements cover a cold browser context with a **warm server** and loopback networking. They do not establish latency for remote clients or cold service starts.
+The benchmark opens a real board using a fresh browser context per trial. The [release lab](release.md) also measures the first board access after restarting the store and replicas. All results use local loopback networking.
+
+## Release stack measurements
+
+On 26 December 2026 at 09:10:34 UTC, `python tests/run_release.py load` used the production bundle through native Caddy, two realtime replicas, FastAPI, a local worker and dedicated PostgreSQL and Redis processes. Hardware and Chrome matched the environment below. The API accepted 2,000 individual objects in 28.31 seconds with six writers, roughly 71 objects/s. This preparation happened before the timed board open.
+
+The lab stopped both realtime processes, restarted PostgreSQL and started two new replicas. A generic health request through Caddy took 63 ms before Chrome launched. This verifies database readiness without reading the board. The first trial uses empty server document caches and a fresh browser context. The OS file cache, FastAPI and Caddy remain running. Each warm trial reloads in the same context with IndexedDB and the offline shell available and checks for a live connection as well.
+
+| Trial | Draw (ms) | After paint (ms) | Warm after paint (ms) | Pan callbacks/s | P95 interval (ms) |
+|---|---:|---:|---:|---:|---:|
+| Cold board | 1,379 | 1,782 | 590 | 140.7 | 7.1 |
+| New browser context | 690 | 723 | 603 | 139.0 | 7.2 |
+| New browser context | 775 | 809 | 560 | 144.0 | 7.1 |
+
+The first cold trial finished loading editor code at 200 ms, received account and board state by 479 ms, began connecting the WebSocket at 807 ms and received its first message at 1,221 ms. A cold observation cannot establish a percentile or a public performance guarantee.
+
+### Full regression run
+
+The full lab repeated this measurement at 09:13:29 UTC after the fault and browser tests. Seeding took 16.037 seconds. Database readiness took 63 ms. The cold draw took 911 ms and the after-paint measurement was **1,142 ms**. Fresh contexts measured 685 and 660 ms after paint. Warm reloads took 519, 509 and 484 ms. Panning recorded 144 callbacks/s with a 7.2 ms p95 frame interval in all three trials. This local run met the two-second target. Verify the deployed origin separately.
+
+### Earlier misses and interpretation
+
+An earlier test under simultaneous installation and build load took **5,959 ms** after paint on the first cold open. After overlapping editor and metadata requests, a separate run took **3,506 ms** with account and state responses at 1,254 and 1,758 ms. Both started after a database restart without the API readiness check. The generation route used to replay the snapshot and tail even when a different replica served the WebSocket. It now reads the committed generation only. The socket checks it again under lock. The API also reuses recent pool connections first. The workload and readiness procedure changed, so these runs cannot isolate the effect of each change. Repeat on the intended host with realistic network conditions.
+
+### Memory and query costs
+
+The two Node processes used 65.0 and 64.9 MiB RSS before the cold open, then 85.4 and 63.3 MiB after the trials. JavaScript heaps went from 12.3 MiB each to 29.6 and 21.9 MiB. The browser reported 18.2–18.5 MiB of used JavaScript heap on warm reloads. These are point samples sensitive to garbage collection and OS paging. They exclude GPU and native browser allocations and do not measure sustained memory growth.
+
+PostgreSQL recorded 1,985 incremental appends averaging 0.120 ms of statement execution, 15 snapshot updates averaging 8.673 ms and 16 version inserts averaging 8.637 ms. The 2,022 board head locks averaged 0.044 ms. These timings exclude HTTP, network round trips and commit overhead. The board ended with a 420,533-byte snapshot through sequence 1,920 and 80 newer updates. The lab reports aggregate statement statistics across all selected modes. Use `load` alone to isolate this workload.
+
+### Collaboration
+
+In a separate full run, ten authenticated writers posted 150 objects at 46 acknowledged creates/s. For 50 successive edits timed until another socket observed the new value, p50 was 24.01 ms, p95 was 39.97 ms and p99 was 94.42 ms. With 50 observations the nearest-rank p99 is the maximum. These figures describe local delivery under this script's workload.
+
+The final regression run recorded 112 acknowledged creates/s and **11.10 / 36.79 / 51.79 ms** at p50 / p95 / p99. Different local system load can affect these small samples. Neither run measures maximum capacity.
 
 ## Reproduce
 

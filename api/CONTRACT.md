@@ -23,4 +23,5 @@ Remaining paths relative to /api/boards/{id}. Also see ../CONTRACT.md
 - GET /comments -> {comments:[Comment]}. Comment={id,user_id,name,text,object_id,parent_id|null,created_at,ai:boolean}. Poll for live updates.
 - POST /comments {object_id,text,parent_id?:string,mentions?:string[] user ids} -> Comment. Also recognizes @Display Name.
 - POST /jobs {kind:'diagram'|'cluster'|'summary'|'critique',prompt?:string,object_ids?:string[],x?:number,y?:number} -> Job. x,y top-left of generated content world coords. object_ids selected IDs required for cluster. GET /jobs/{job_id} -> Job={id,kind,status:'queued'|'processing'|'generating'|'applying'|'completed'|'failed',progress:0..100,error:string|null,result:null|{operation_id?:string,summary?:string,comment_ids?:string[]}}. Poll every ~1s.
+- Optional `Idempotency-Key` on POST /jobs scopes retries to a board and user. An identical request returns the original job. Changing the payload for the same key returns 409. The web client retries once on a network failure or gateway 502, 503 or 504. See [worker delivery](../docs/worker.md).
 - POST /transcribe multipart file field 'file' -> {text} (web to add sticky)
