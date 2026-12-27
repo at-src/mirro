@@ -4,7 +4,7 @@
 
 ## Opening a 2,000-object board
 
-The completed production benchmark on 27 December 2026 recorded a **959 ms median** for a fresh browser and **506 ms** for a reload. The table shows all three pairs from the run that started at 10:34:45 UTC on application revision [470efef](https://github.com/at-src/mirro/commit/470efef).
+The completed production benchmark on 27 December 2026 recorded a **959 ms median** for a fresh browser and **506 ms** for a reload. The table shows all three pairs from the run that started at 10:34:45 UTC on application revision [d3313b5](https://github.com/at-src/mirro/commit/d3313b5).
 
 | Trial | Fresh browser | Reload | Pan callbacks per second | P95 frame interval |
 | --- | ---: | ---: | ---: | ---: |

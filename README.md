@@ -122,6 +122,14 @@ Six separate Chrome browsers edited the same board. After synchronization, the t
 | Ten editors creating objects concurrently | **150** acknowledged creates, **80** per second |
 | Offline reconciliation | All five disconnected branches merged on reconnect |
 
+### How I sped up board startup
+
+While profiling a 2,000-object board, I noticed that the editor code and board metadata were ready more than 300 ms before the browser started connecting to the realtime server. React was waiting for the account check before using the preloaded editor.
+
+I [changed the startup sequence](https://github.com/at-src/mirro/commit/8c3b4d3) so the browser prepares the editor and checks IndexedDB while authentication runs. The server still checks access before sending board data. I also deferred offline asset downloads until the canvas mounted.
+
+In the local cold-start tests, the two earlier loads took **2,331 ms and 2,646 ms**. After the changes, the same test took **954 ms and 873 ms**. Each run used a fresh browser context after restarting PostgreSQL and both realtime replicas.
+
 [Run the tests](docs/TESTING.md) · [See the measurements and methodology](docs/PERFORMANCE.md) · [View CI results](https://github.com/at-src/mirro/actions)
 
 ## AI usage log
