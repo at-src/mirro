@@ -79,6 +79,26 @@ def storage(command):
     stores.stdin.flush()
     if stores.stdout.readline().strip() != b"READY":
         raise RuntimeError("Test store unavailable. See stores.log")
+    if command in (password, "postgres-restart"):
+        # pg_ctl waits inside Linux. WSL may still be reconnecting the
+        # Windows loopback port used by the API and both Node processes.
+        asyncio.run(wait_for_database())
+
+
+async def wait_for_database():
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            db = await asyncpg.connect(config["DATABASE_URL"], timeout=2)
+            try:
+                await db.execute("SELECT 1", timeout=2)
+                return
+            finally:
+                await db.close(timeout=2)
+        except (OSError, asyncpg.CannotConnectNowError, asyncpg.PostgresConnectionError):
+            if time.monotonic() >= deadline:
+                raise
+            await asyncio.sleep(0.15)
 
 
 async def stats():
