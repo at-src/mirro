@@ -122,6 +122,7 @@ node tests/benchmark.mjs
 - product.mjs defaults to the production preview on port 4173. It checks workspace controls, edits on a new blank board before socket sync, board sharing, mentions, replies and offline reloads.
 - connectors.mjs checks snapping and reattachment on a disposable evaluation board. Two browser sessions verify movement, resize, undo, redo and reload.
 - resize.mjs uses a fresh evaluation board to drag every corner of five object types at 28%, 50%, 100% and 200% zoom. It also checks cursor directions, ellipse text bounds, selection position and canvas alignment after offscreen editing.
+- previews.mjs holds the editor's mouse down while a viewer follows a drawing, move and resize. It checks the object API before release, one undo per gesture, Escape and disconnect cleanup.
 - shortcuts.mjs checks toolbar focus, keyboard navigation, clipboard actions, undo and text editing on a fresh evaluation board.
 - ui-audit.mjs exercises role changes with an unsynced draft, board title reversion, recorder failure and narrow viewports. Set BASE_URL for this test. The default targets the lab gateway.
 - The two browser flows default to installed Chrome. Set BASE_URL to the intended test origin. The isolated canvas and benchmark scripts use Playwright Chromium or CHROME_PATH.

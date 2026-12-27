@@ -26,6 +26,12 @@ type Peer = {
 type Room = { peers: Set<Peer>; presence: awareness.Awareness }
 
 const writer = (principal: Principal) => ["owner", "editor"].includes(principal.role)
+// Presence carries bounded geometry only, never object contents or IDs.
+const coordinate = z.number().finite().min(-1e9).max(1e9)
+const draftShapes = z.array(z.object({
+  type: z.enum(["sticky","rect","ellipse","text","connector","frame"]),
+  x:coordinate, y:coordinate, w:coordinate, h:coordinate,
+}).refine(r=>r.type==="connector" || (r.w>0 && r.h>0))).min(1).max(12)
 function send(socket: WebSocket, bytes: Uint8Array) {
   if (socket.readyState !== WebSocket.OPEN) return
   if (socket.bufferedAmount > 16 * 1024 * 1024) socket.close(1013, "Backpressure")
@@ -61,10 +67,12 @@ export function relayPresence(peer: Pick<Peer, "clientId" | "principal">, state:
   if (raw !== null && typeof raw !== "object") return
   if (peer.clientId === undefined && !state.states.has(id)) peer.clientId = id
   if (peer.clientId !== id) return
+  const preview = writer(peer.principal) && raw?.preview ? draftShapes.safeParse(raw.preview) : undefined
   const value = raw && {
-    user: { ...peer.principal.user, color: typeof raw.user?.color === "string" ? raw.user.color.slice(0,64) : undefined },
+    user: { ...peer.principal.user, color: typeof raw.user?.color === "string" && /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(raw.user.color) ? raw.user.color : undefined },
     cursor: raw.cursor && Number.isFinite(raw.cursor.x) && Number.isFinite(raw.cursor.y)
       ? {x: raw.cursor.x,y: raw.cursor.y} : null,
+    preview: preview?.success ? preview.data : undefined,
   }
   const normalized = packet(1, e => {
     enc.writeVarUint(e, id)

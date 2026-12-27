@@ -146,15 +146,23 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   await request(a,"objects/"+id,{x:sticky.x},"PATCH")
 
   const reader = await connect(a,"viewer")
-  presence.setLocalState({user:{name:"impersonated",color:"#0123ab"},cursor:{x:12,y:34}})
+  const preview = [{type:"ellipse",x:12,y:34,w:110,h:70}]
+  presence.setLocalState({user:{name:"impersonated",color:"#0123ab"},cursor:{x:12,y:34},preview})
   const cursor = enc.createEncoder()
   enc.writeVarUint(cursor,1)
   enc.writeVarUint8Array(cursor,awareness.encodeAwarenessUpdate(presence,[doc.clientID]))
   ws.send(enc.toUint8Array(cursor))
   await waitFor(() => reader.presence.states.has(doc.clientID))
   assert.deepEqual(reader.presence.states.get(doc.clientID),{
-    user:{id:"editor",name:"editor",color:"#0123ab"},cursor:{x:12,y:34}
+    user:{id:"editor",name:"editor",color:"#0123ab"},cursor:{x:12,y:34},preview
   })
+  assert.equal((await request(a,"objects")).objects.length,1)
+  presence.setLocalStateField("preview",null)
+  const clear = enc.createEncoder()
+  enc.writeVarUint(clear,1)
+  enc.writeVarUint8Array(clear,awareness.encodeAwarenessUpdate(presence,[doc.clientID]))
+  ws.send(enc.toUint8Array(clear))
+  await waitFor(() => !reader.presence.states.get(doc.clientID)?.preview)
   doc.transact(() => createObject(doc,{...sticky,id:"browser"}))
   ws.send(frame(out => sync.writeUpdate(out,Y.encodeStateAsUpdate(doc))))
   await waitFor(() => objects(reader.doc).has("browser"))

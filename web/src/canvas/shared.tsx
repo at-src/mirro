@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as Y from 'yjs'
 import type { Awareness } from 'y-protocols/awareness'
-import { plainText, replaceText, sizes, textLimit } from './model'
-import type { Camera, Item, Items, Store } from './model'
+import { extent, line, plainText, replaceText, sizes, textLimit } from './model'
+import type { Box, Camera, Item, Items, Kind, Point, Store } from './model'
 import { fill, ink } from './render'
 import { fitText, font, textLayout } from './labels'
 
@@ -55,6 +55,69 @@ export function useHistory(store:Store) {
   return { ref, status }
 }
 
+type Preview = Box & { type:Kind }
+
+function geometry(drafts:Item[],items:Items):Preview[] {
+  // Keep large frame and group drags in a single small presence packet.
+  if (drafts.length>12) return [{type:'frame',...extent(drafts,items)}]
+  return drafts.map(r=>{
+    if (r.type==='connector') {
+      const [a,b]=line(r,items)
+      return {type:r.type,x:a.x,y:a.y,w:b.x-a.x,h:b.y-a.y}
+    }
+    return {type:r.type,x:r.x,y:r.y,w:r.w,h:r.h}
+  })
+}
+
+export function usePointerPresence(awareness:Awareness,online:boolean) {
+  const pointer=useMemo(()=>{
+    let last=0, timer:number|undefined
+    let pending:{cursor:Point;drafts:Item[];items:Items}|undefined
+    function flush() {
+      timer=undefined
+      if (!pending) return
+      const {cursor,drafts,items}=pending
+      pending=undefined
+      last=performance.now()
+      const state=awareness.getLocalState()
+      if (state) awareness.setLocalState({...state,cursor,preview:drafts.length ? geometry(drafts,items) : undefined})
+    }
+    function move(cursor:Point,drafts:Item[],items:Items) {
+      if (!online) return
+      pending={cursor,drafts,items}
+      if (timer!==undefined) return
+      const wait=45-(performance.now()-last)
+      if (wait<=0) flush()
+      else timer=window.setTimeout(flush,wait)
+    }
+    function clear(leave=false) {
+      window.clearTimeout(timer)
+      timer=undefined
+      const state=awareness.getLocalState()
+      const cursor=leave ? null : pending?.cursor ?? state?.cursor
+      pending=undefined
+      if (state && (state.preview || cursor!==state.cursor))
+        awareness.setLocalState({...state,cursor,preview:undefined})
+    }
+    return {move,clear}
+  },[awareness,online])
+  useEffect(()=>()=>pointer.clear(true),[pointer])
+  return pointer
+}
+
+function PeerPreview({shapes,cam,color}:{shapes:Preview[];cam:Camera;color:string}) {
+  const z=cam.zoom
+  return <svg className="mc-preview" aria-hidden="true" width="100%" height="100%"
+    fill={color} fillOpacity=".16" stroke={color} strokeWidth="2" strokeDasharray="6 4">
+    {shapes.map((r,i)=>{
+      const x=cam.x+r.x*z,y=cam.y+r.y*z,w=r.w*z,h=r.h*z
+      if (r.type==='ellipse') return <ellipse key={i} cx={x+w/2} cy={y+h/2} rx={w/2} ry={h/2}/>
+      if (r.type==='connector') return <line key={i} x1={x} y1={y} x2={x+w} y2={y+h}/>
+      return <rect key={i} x={x} y={y} width={w} height={h} rx={z*(r.type==='rect'?9:4)}/>
+    })}
+  </svg>
+}
+
 export function PeerCursors({ awareness, cam }:{awareness:Awareness; cam:Camera}) {
   const [peers, setPeers] = useState(() => Array.from(awareness.getStates()))
   useEffect(() => {
@@ -63,11 +126,14 @@ export function PeerCursors({ awareness, cam }:{awareness:Awareness; cam:Camera}
     awareness.on('change',update)
     return () => { awareness.off('change',update) }
   },[awareness])
-  return peers.map(([client,{cursor,user}]) => client !== awareness.clientID && cursor && user && (
-    <div key={client} className="mc-peer" style={{color:user.color, transform:'translate('+(cam.x+cursor.x*cam.zoom)+'px,'+(cam.y+cursor.y*cam.zoom)+'px)'}}>
+  return peers.map(([client,{cursor,user,preview}]) => client !== awareness.clientID && cursor && user && (
+    <Fragment key={client}>
+    {preview?.length>0 && <PeerPreview shapes={preview} cam={cam} color={user.color || '#6545ed'}/>}
+    <div className="mc-peer" style={{color:user.color, transform:'translate('+(cam.x+cursor.x*cam.zoom)+'px,'+(cam.y+cursor.y*cam.zoom)+'px)'}}>
       <svg width="20" height="24" viewBox="0 0 20 24"><path fill="currentColor" stroke="#fff" strokeWidth="1.5" d="M1 2L18 14L10 15L6 22Z"/></svg>
       <span style={{backgroundColor:user.color}}>{String(user.name).slice(0,48)}</span>
     </div>
+    </Fragment>
   ))
 }
 

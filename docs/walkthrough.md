@@ -8,6 +8,8 @@ Create a workspace and a retro board. Share it with a commenter. In `api/account
 
 In `api/security.py`, a bearer token identifies the account. The role comes from a current database query. In `realtime/src/server.ts`, the socket authenticates through a private API, checks document writes and periodically rechecks the role. Both sync step two and update messages can carry mutations. Read-only clients can request sync and send awareness. Comments use a separate HTTP permission check.
 
+During a drag, the editor sends geometry alongside the cursor through Yjs awareness about every 45 ms. The server relays preview shapes only from owners and editors. Each viewer draws a translucent outline using their own camera. A selection larger than twelve shapes travels as one bounding box. The preview carries no text, creates no history entry and disappears on cancellation or disconnect. Releasing the mouse commits the final geometry in one document transaction.
+
 ## Minutes 3–7 · collaboration
 
 Draw a sticky, move it from one account and edit the text from another. Browser and Node share one Yjs document format. The top-level objects map contains one Y.Map per ID. Moving changes coordinates. Typing changes a Y.Text. Concurrent operations on separate keys survive. Concurrent assignments to one scalar converge to one deterministic value using Yjs conflict ordering. Don't promise that every competing color is preserved or that the wall-clock latest edit wins.

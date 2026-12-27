@@ -15,12 +15,12 @@ import {
 } from './model'
 import { accent, exportBoard, fill, handles, render, type Format } from './render'
 import { fitText, preferredSize, textCenter, textLayout } from './labels'
-import { PeerCursors, TextEdit, useHistory, useItems } from './shared'
+import { PeerCursors, TextEdit, useHistory, useItems, usePointerPresence } from './shared'
 import './canvas.css'
 
 type Tool = 'select' | 'pan' | 'comment' | Kind
 type Props = {
-  doc:Y.Doc; awareness:Awareness; canEdit:boolean; canComment:boolean
+  doc:Y.Doc; awareness:Awareness; online?:boolean; canEdit:boolean; canComment:boolean
   onSelect:(ids:string[])=>void; onComment:(id:string)=>void; comments:Record<string,number>
 }
 export type CanvasHandle = {
@@ -101,7 +101,7 @@ function SelectionToolbar({area,viewport,hasPin,children}:{
     style={{left,top}}>{children}</div>
 }
 
-const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,canEdit,canComment,onSelect,onComment,comments},ref) {
+const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,online=true,canEdit,canComment,onSelect,onComment,comments},ref) {
   const store = doc.getMap<Y.Map<unknown>>('objects')
   const items = useItems(store)
   const history = useHistory(store)
@@ -120,7 +120,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   const [ghosts,preview] = useState<Item[]>([])
   const gesture = useRef<Gesture|null>(null)
   const pointers = useRef(new Map<number,Point>())
-  const cursorTime = useRef(0)
+  const pointer = usePointerPresence(awareness,online)
   const clipboard = useRef<Item[]>([])
   const [hover,setHover] = useState('')
   const [snap,setSnap] = useState<string>()
@@ -310,6 +310,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     const p = world(pos,cam)
     pointers.current.set(e.pointerId,pos)
     if (pointers.current.size>=2) {
+      pointer.clear()
       setSnap(undefined)
       const {distance,mid} = pair(pointers.current)
       gesture.current = {mode:'pinch',camera:cam,start:world(mid,cam),distance}
@@ -405,12 +406,10 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   function move(e:Pointer<HTMLDivElement>) {
     const pos = local(e)
     const p = world(pos,cam)
-    if (performance.now()-cursorTime.current > 45) {
-      cursorTime.current=performance.now()
-      awareness.setLocalStateField('cursor',p)
-    }
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId,pos)
     const g = gesture.current
+    const changes = g && (g.mode==='move' || g.mode==='resize' || g.mode==='insert') ? draft(g,p) : []
+    pointer.move(p,changes,items)
     if (!g) {
       if (spaceHeld.current) return
       const idx = handleAt(p)
@@ -434,10 +433,11 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       }
     } else if (g.mode==='select') {
       setMarquee(box(g.start,p))
-    } else preview(draft(g,p))
+    } else preview(changes)
   }
 
   function cancel() {
+    pointer.clear()
     gesture.current=null
     setSnap(undefined)
     preview([])
@@ -559,7 +559,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       onPointerDown={down} onPointerMove={move} onPointerUp={up}
       onPointerCancel={e=>{pointers.current.delete(e.pointerId);cancel()}}
       onLostPointerCapture={e=>{if (pointers.current.delete(e.pointerId)) cancel()}}
-      onPointerLeave={()=>{setSnap(undefined);awareness.setLocalStateField('cursor',null)}}
+      onPointerLeave={()=>{setSnap(undefined);pointer.clear(true)}}
       onDoubleClick={e=>{
         const p = world(local(e),cam)
         if (tool==='select' && !spaceHeld.current) beginEdit(objectAt(p))

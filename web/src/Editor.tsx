@@ -209,12 +209,18 @@ function Room({
       name: user.name,
       color,
     });
+    let lastPeople: (User & { color: string })[] | undefined;
     function presence() {
-      setPeople(
-        [...provider.awareness.getStates().values()]
-          .map((s) => s.user)
-          .filter((u) => u && typeof u.name === "string"),
-      );
+      const next = [...provider.awareness.getStates().values()]
+        .map((s) => s.user)
+        .filter((u) => u && typeof u.name === "string");
+      // Pointer-only changes are rendered in PeerCursors, not the full board.
+      if (lastPeople?.length === next.length && next.every((u,i) => {
+        const prev = lastPeople![i];
+        return prev.id === u.id && prev.name === u.name && prev.color === u.color;
+      })) return;
+      lastPeople = next;
+      setPeople(next);
     }
     provider.awareness.on("change", presence);
     presence();
@@ -465,6 +471,7 @@ function Room({
             ref={handle}
             doc={session.doc}
             awareness={session.provider.awareness}
+            online={online}
             canEdit={canEdit}
             canComment={canComment}
             onSelect={select}
