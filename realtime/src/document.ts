@@ -25,6 +25,8 @@ const shape = z.object({
   frameId: identifier.nullable().optional(),
   from: identifier.nullable().optional(),
   to: identifier.nullable().optional(),
+  fromAngle: z.number().min(-Math.PI).max(Math.PI).optional(),
+  toAngle: z.number().min(-Math.PI).max(Math.PI).optional(),
 }).strict()
 
 const changes = shape.partial()

@@ -6,6 +6,18 @@ import { load } from "../src/store.js"
 
 const sticky = { id:"abc",type:"sticky",x:1,y:2,w:180,h:160,text:"Draft" }
 
+test("connector boundary positions survive sync and compaction, invalid angles are rejected", () => {
+  const doc = load()
+  const edge = {...sticky,type:"connector",from:"a",to:"b",fromAngle:-0.81,toAngle:Math.PI}
+  createObject(doc,edge)
+  const peer = load()
+  applyBrowserUpdate(peer,Y.encodeStateAsUpdate(doc))
+  assert.deepEqual(readAll(load(Y.encodeStateAsUpdate(peer))),[edge])
+  assert.throws(()=>patchObject(peer,edge.id,{fromAngle:4}))
+  objects(doc).get(edge.id)!.set("toAngle",Infinity)
+  assert.throws(()=>applyBrowserUpdate(load(),Y.encodeStateAsUpdate(doc)))
+})
+
 test("text auto width survives browser sync and explicit widths disable it", () => {
   const client = load(), server = load()
   createObject(client, {...sticky, type:"text", autoWidth:true})
