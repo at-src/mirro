@@ -94,6 +94,15 @@
   padding: 0;
   cursor: pointer;
 }
+/* Keep the tail anchored. Let presses near the resize corner reach the canvas. */
+.mc-pin[data-near-handle] { pointer-events: none; }
+.mc-pin[data-near-handle]::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 21px 100%, 0 7px);
+  pointer-events: auto;
+}
 .mc-root button.mc-pin::after {
   content: '';
   position: absolute;

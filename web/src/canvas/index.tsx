@@ -588,19 +588,19 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,onl
     })}
     {active.map(r=>r.id===editing && r.type!=='text' ? null :
       <div className="mc-outline" data-object-id={r.id} key={r.id} style={screenBox(bounds(r,view))}/>)}
-    {single && canEdit && !editing && handles(single,view).map((p,i)=>{
-      const {x,y} = screen(p,cam)
-      return <div key={i} className="mc-handle" style={{left:x,top:y}}/>
-    })}
     {marquee && <div className="mc-marquee" style={screenBox(marquee)}/>}
     {Object.entries(comments).map(([id,count])=>{
       const r = view.get(id)
       if (!r || count<1) return null
       const p = screen(commentAnchor(r,view),cam)
-      const clearHandle = single?.id===id && canEdit && handles(single,view).some(q=>dist(screen(q,cam),p)<16)
-      return <button className="mc-pin" key={id} title="Open comments"
-        aria-label={'Open comments ('+count+')'} style={{left:p.x+(clearHandle?14:-2),top:p.y-28}}
+      const nearHandle = single?.id===id && canEdit && !editing && handles(single,view).some(q=>dist(screen(q,cam),p)<16)
+      return <button className="mc-pin" data-near-handle={nearHandle || undefined} key={id} title="Open comments"
+        aria-label={'Open comments ('+count+')'} style={{left:p.x-2,top:p.y-28}}
         onClick={()=>{select([id]);onComment(id)}}>{count>99?'99+':count}</button>
+    })}
+    {single && canEdit && !editing && handles(single,view).map((p,i)=>{
+      const {x,y} = screen(p,cam)
+      return <div key={i} className="mc-handle" style={{left:x,top:y}}/>
     })}
     <PeerCursors awareness={awareness} cam={cam}/>
     {textItem && <TextEdit key={textItem.id} store={store} item={textItem} cam={cam} finish={finishEdit}
