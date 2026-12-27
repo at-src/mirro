@@ -146,6 +146,14 @@ def test_mentions_and_replies(client, monkeypatch):
     }).is_success
     assert client.get("/api/notifications", headers=commenter).json()["notifications"][0]["kind"] == "reply"
     assert len(client.get(path, headers=editor).json()["comments"]) == 2
+    assert client.post(path, headers=commenter, json=comment).is_success
+    mark_all = "/api/notifications/read-all"
+    assert client.post(mark_all).status_code == 401
+    assert client.post(mark_all, headers=editor).json() == {"updated": 2}
+    assert client.post(mark_all, headers=editor).json() == {"updated": 0}
+    inbox = client.get("/api/notifications", headers=editor).json()
+    assert inbox["unread_count"] == 0 and len(inbox["notifications"]) == 2
+    assert client.get("/api/notifications", headers=commenter).json()["unread_count"] == 1
 
 
 def test_notification_ownership_retries_and_revocation(client, monkeypatch):

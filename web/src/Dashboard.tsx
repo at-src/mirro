@@ -37,7 +37,7 @@ export function Inbox({boardId, focus}:{
   focus?:(objectId:string, commentId:string)=>void;
 }) {
   const [show, set] = useState(false);
-  const [opening, setOpening] = useState(false);
+  const [busy, setBusy] = useState(false);
   const { data, error } = useData<{
     unread_count: number;
     notifications: {
@@ -69,15 +69,34 @@ export function Inbox({boardId, focus}:{
       {show && (
         <Modal title="Notifications" close={() => set(false)}>
           <ErrorBox error={error} />
+          {unread > 0 && (
+            <button
+              className="link push"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await api("/notifications/read-all", {});
+                  await refresh("/notifications");
+                } catch (e) {
+                  report(e);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Mark all as read
+            </button>
+          )}
           {!data && !error && <p>Loading notifications…</p>}
           {data && !data.notifications.length && <p>No notifications yet.</p>}
           {data?.notifications.map((n) => (
             <button
               key={n.id}
               className="inboxItem"
-              disabled={opening}
+              disabled={busy}
               onClick={async () => {
-                setOpening(true);
+                setBusy(true);
                 try {
                   await api("/notifications/" + n.id + "/read", {});
                   set(false);
@@ -94,7 +113,7 @@ export function Inbox({boardId, focus}:{
                 } catch (e) {
                   report(e);
                 } finally {
-                  setOpening(false);
+                  setBusy(false);
                   void refresh("/notifications");
                 }
               }}

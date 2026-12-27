@@ -145,6 +145,22 @@ try {
   await expect(badge(tab)).toHaveText("1");
   await expect(badge(owner)).toHaveText("1");
   console.log("PASS cross-board navigation, two unread alerts and read sync across sessions");
+  await api("/boards/"+board_id+"/comments",editor_token,{object_id:target.id,text:"@Owner last follow-up"});
+  await expect(badge(tab)).toHaveText("2");
+  await tab.locator(".bell").click();
+  const markAll = button(tab, "Mark all as read");
+  await markAll.click();
+  await expect(markAll).toHaveCount(0);
+  await expect(tab.locator(".inboxItem")).toHaveCount(4);
+  await expect(badge(tab)).toHaveCount(0);
+  await expect(badge(owner)).toHaveCount(0);
+  await tab.reload();
+  await connected(tab);
+  await tab.locator(".bell").click();
+  await expect(tab.locator(".inboxItem")).toHaveCount(4);
+  await expect(markAll).toHaveCount(0);
+  assert.ok((await inbox(owner_token)).every(n => n.read));
+  console.log("PASS mark all as read across sessions and reload, with inbox history intact");
 } finally {
   await browser.close();
 }

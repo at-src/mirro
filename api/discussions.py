@@ -139,15 +139,28 @@ async def inbox(user_id: UserID):
         return {"notifications": rows, "unread_count": count}
 
 
+def mark_read(user_id: str):
+    accessible = sa.select(comments.c.id).join(members, members.c.board_id == comments.c.board_id).where(
+        members.c.user_id == user_id, comments.c.id == notifications.c.comment_id
+    ).exists()
+    return notifications.update().where(notifications.c.user_id == user_id, accessible).values(read=True)
+
+
+@router.post("/notifications/read-all")
+async def mark_all(user_id: UserID, request: Request):
+    async with engine.begin() as conn:
+        result = await conn.execute(mark_read(user_id).where(notifications.c.read.is_(False)))
+    if result.rowcount:
+        await announce(request, None, [user_id])
+    return {"updated": result.rowcount}
+
+
 @router.post("/notifications/{notification_id}/read")
 async def mark(notification_id: str, user_id: UserID, request: Request):
     async with engine.begin() as conn:
-        accessible = sa.select(comments.c.id).join(members, members.c.board_id == comments.c.board_id).where(
-            members.c.user_id == user_id, comments.c.id == notifications.c.comment_id
-        ).exists()
-        found = await conn.scalar(notifications.update().where(
-            notifications.c.user_id == user_id, notifications.c.id == notification_id, accessible
-        ).values(read=True).returning(notifications.c.id))
+        found = await conn.scalar(mark_read(user_id).where(
+            notifications.c.id == notification_id
+        ).returning(notifications.c.id))
         if not found:
             raise HTTPException(404, "Notification unavailable")
     await announce(request, None, [user_id])

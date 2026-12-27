@@ -14,6 +14,7 @@ All URLs below use /api prefix. JSON incl errors {detail:string}. Bearer token f
 - POST /join {token} -> Board. Token = share link token. Sign in/register first.
 - GET /notifications -> {unread_count,notifications:[{id,board_id,board_name,object_id,comment_id,kind:'reply'|'mention',text,name,read,created_at}]}. Counts all accessible unread messages. Returns up to 100 items, unread first, newest first within each group.
 - POST /notifications/{id}/read -> {ok:true}
+- POST /notifications/read-all -> {updated:number}. Marks all accessible unread notifications for the signed-in user, including those beyond the first 100.
 
 Remaining paths relative to /api/boards/{id}. Also see ../CONTRACT.md
 - GET /members -> {members:[{id,name,role}]} (id=user ID)
