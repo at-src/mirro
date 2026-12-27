@@ -57,6 +57,7 @@ jobs:
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL"
           SIX_BROWSERS=1 node tests/live.mjs
           node tests/product.mjs
+          node tests/connectors.mjs
           node tests/ui-audit.mjs
   compose:
     runs-on: ubuntu-latest
