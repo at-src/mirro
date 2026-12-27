@@ -3,7 +3,7 @@ import * as Y from 'yjs'
 import type { Awareness } from 'y-protocols/awareness'
 import { plainText, replaceText, sizes, textLimit } from './model'
 import type { Camera, Item, Items, Store } from './model'
-import { fill, fitText, font, fontSize, ink, textLayout } from './render'
+import { fill, fitText, font, ink, textLayout } from './render'
 
 export function useItems(store:Store) {
   const [items,setItems] = useState<Items>(() => new Map())
@@ -105,8 +105,7 @@ export function TextEdit({store,item,cam,finish,exitDrawing,undo,redo}:{
   },[text])
   const {x,y,zoom} = cam
   const frame = item.type === 'frame'
-  const {left,inset,width,step,top} = textLayout(item)
-  const size = fontSize(item)
+  const {left,inset,width,step,top,size} = textLayout(item)
   return <textarea ref={ref} className="mc-editor" aria-label="Edit text" defaultValue={item.text} maxLength={textLimit}
     style={{
       left:x+(item.x+inset)*zoom, top:y+(item.y+top)*zoom,

@@ -13,7 +13,7 @@ import {
   bounds, box, center, commentAnchor, connectorTarget, delta, duplicate, extent, frameContents, hit, insert, line,
   makeItem, ordered, overlaps, sizes, template, type Box, type Camera, type Item, type Items, type Kind, type Point,
 } from './model'
-import { accent, exportBoard, fill, fitText, fontSize, handles, render, textCenter, type Format } from './render'
+import { accent, exportBoard, fill, fitText, handles, render, textCenter, textLayout, type Format } from './render'
 import { PeerCursors, TextEdit, useHistory, useItems } from './shared'
 import './canvas.css'
 
@@ -536,7 +536,9 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
         <i/>
         {single && single.type!=='connector' && <>
           <button title="Edit text (Enter)" aria-label="Edit text" onClick={()=>beginEdit(single)}><Pencil size={16}/></button>
-          <select value={fontSize(single)} aria-label="Font size" onChange={e=>style(selected,{fontSize:Number(e.target.value)})}>
+          <select value={single.type==='sticky' && !single.fontSize ? 'auto' : textLayout(single).size}
+            aria-label="Font size" onChange={e=>style(selected,{fontSize:e.target.value==='auto' ? undefined : Number(e.target.value)})}>
+            {single.type==='sticky' && <option value="auto">Auto{!single.fontSize && ' ('+textLayout(single).size+')'}</option>}
             {[12,14,17,20,24,32,40,56].map(n=><option key={n}>{n}</option>)}
           </select>
         </>}
