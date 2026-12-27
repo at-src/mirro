@@ -39,7 +39,10 @@
   border-radius: 2px;
   transform: translate(-50%, -50%);
 }
-.mc-marquee { background-color: #6545ed15; }
+.mc-marquee {
+  background-color: rgb(101 69 237 / 12%);
+  border-color: var(--accent);
+}
 .mc-editor, .mc-editor:focus {
   box-sizing: border-box;
   min-height: 0;
@@ -155,7 +158,9 @@
   height: 1px;
   background: #e8e6ed;
 }
-.mc-tools button:is(:hover,:focus-visible)::after {
+.mc-tools[data-shortcut] button[aria-pressed=false]:hover { background: transparent; }
+.mc-tools:not([data-shortcut]) button:hover::after,
+.mc-tools button:focus-visible::after {
   content: attr(data-tip);
   position: absolute;
   left: calc(100% + 16px);

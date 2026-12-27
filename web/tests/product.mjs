@@ -84,6 +84,8 @@ async function checkBoardList(page) {
   await expect(page.getByRole("heading",{name:"Boards (1)",exact:true})).toBeVisible();
   await search.clear();
   await page.setViewportSize({width:360,height:740});
+  // matchMedia changes are delivered asynchronously after the viewport resize.
+  await expect(button(page,"Open workspaces")).toBeVisible();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await actions("Zebra").click();
   await button(page,"Delete board").click();

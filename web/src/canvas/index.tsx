@@ -106,6 +106,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   const items = useItems(store)
   const history = useHistory(store)
   const host = useRef<HTMLDivElement>(null)
+  const surface = useRef<HTMLDivElement>(null)
+  const [keyboardTool,setKeyboardTool] = useState(false)
   const [size,setSize] = useState({x:800,y:600})
   const [cam,setCam] = useState<Camera>({x:92,y:100,zoom:1})
   const [tool,setTool] = useState<Tool>('select')
@@ -152,7 +154,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       // Keep native scrolling in the text editor and tool popovers.
       if (!e.ctrlKey && e.target instanceof Element && e.target.closest('textarea,input,select,button,[role="toolbar"]')) return
       e.preventDefault()
-      const r = el.getBoundingClientRect()
+      const r = surface.current!.getBoundingClientRect()
       const pos = {x:e.clientX-r.left,y:e.clientY-r.top}
       // Pinch arrives as Ctrl+wheel. Pixel deltas can come from either a
       // trackpad or a mouse, so never infer zoom from a vertical axis alone.
@@ -262,8 +264,10 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     },
   }))
 
-  function local(e:Pointer) {
-    const r = host.current!.getBoundingClientRect()
+  function local(e:Pointer<HTMLDivElement> | React.MouseEvent<HTMLDivElement>) {
+    // The stage and DOM overlays both use CSS pixels. Konva handles the
+    // backing-store scale separately, including on high-DPI displays.
+    const r = e.currentTarget.getBoundingClientRect()
     return {x:e.clientX-r.left,y:e.clientY-r.top}
   }
   function objectAt(p:Point) {
@@ -448,10 +452,17 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   }
 
   useEffect(()=>{
+    function shortcut(t:Tool) {
+      if (!allowed(t)) return
+      activate(t)
+      setKeyboardTool(true)
+      surface.current?.focus({preventScroll:true})
+    }
     function key(e:KeyboardEvent) {
       const node = e.target as HTMLElement
       if (node.closest('input, textarea, [contenteditable], select') || document.querySelector('[role=dialog]')) return
       const k = e.key.toLowerCase()
+      if ((k==='enter' || k===' ') && node.closest('button, a')) return
       if (e.metaKey || e.ctrlKey) {
         if (k==='z') e.shiftKey?redo():undo()
         else if (k==='y') redo()
@@ -463,7 +474,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
         else return
       } else if (k==='escape') {
         cancel()
-        activate('select')
+        shortcut('select')
         select([])
       } else if (k===' ') setSpace(true)
       else if (k==='enter' && single) beginEdit(single)
@@ -472,7 +483,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       else {
         const tool = tools.find(([, , ,shortcut])=>shortcut.toLowerCase()===k)
         if (!tool) return
-        activate(tool[0])
+        shortcut(tool[0])
       }
       e.preventDefault()
     }
@@ -507,14 +518,19 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   if (highlighted) for (const r of active) if (r.type==='frame') highlighted.delete(r.id)
   const actionColors = first && ['text','connector'].includes(first.type)?inks:fills
 
-  return <div className="mc-root" ref={host} style={{backgroundSize:pitch+'px '+pitch+'px',backgroundPosition:cam.x+'px '+cam.y+'px'}}>
-    <div className="mc-input" tabIndex={0} role="application" aria-label="Whiteboard" style={{cursor}}
+  return <div className="mc-root" ref={host} style={{backgroundSize:pitch+'px '+pitch+'px',backgroundPosition:cam.x+'px '+cam.y+'px'}}
+    onClickCapture={e=>{
+      // Mouse actions return shortcuts to the board. Tab users keep focus
+      // on their button so Enter and Space still have their native behavior.
+      if (e.detail && (e.target as Element).closest('.mc-float button'))
+        surface.current?.focus({preventScroll:true})
+    }}>
+    <div className="mc-input" ref={surface} tabIndex={0} role="application" aria-label="Whiteboard" style={{cursor}}
       onPointerDown={down} onPointerMove={move} onPointerUp={up}
       onPointerCancel={e=>{pointers.current.delete(e.pointerId);cancel()}}
       onPointerLeave={()=>{setSnap(undefined);awareness.setLocalStateField('cursor',null)}}
       onDoubleClick={e=>{
-        const r = host.current!.getBoundingClientRect()
-        const p = world({x:e.clientX-r.left,y:e.clientY-r.top},cam)
+        const p = world(local(e),cam)
         if (tool==='select') beginEdit(objectAt(p))
       }}>
       <Stage width={size.x} height={size.y} listening={false}>
@@ -559,7 +575,9 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     {textItem && <TextEdit key={textItem.id} store={store} item={textItem} cam={cam} finish={finishEdit}
       exitDrawing={()=>activate('select')} undo={undo} redo={redo}/>}
 
-    <div className="mc-tools mc-float" role="toolbar" aria-label="Drawing tools">
+    <div className="mc-tools mc-float" role="toolbar" aria-label="Drawing tools"
+      data-shortcut={keyboardTool || undefined}
+      onPointerMove={()=>setKeyboardTool(false)} onPointerDown={()=>setKeyboardTool(false)}>
       {tools.filter(([id])=>allowed(id)).map(([id,Icon,label,key])=>
         <button type="button" key={id} aria-label={label} data-tool={id} aria-pressed={tool===id}
           data-tip={label+'  ·  '+key} onClick={()=>activate(id)}>

@@ -42,6 +42,33 @@ try {
         Math.abs(canvas.bottom-innerHeight)<1 && Math.abs(canvas.right-innerWidth)<1;
     })).toBe(true);
   }
+  async function checkMarquee(reverse=false, inspectPixels=false) {
+    const [x,y,dx,dy]=reverse ? [389,256,-166,-87] : [223,169,166,87];
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    const box=page.locator(".mc-marquee");
+    for (const f of [.5,1]) {
+      await page.mouse.move(x+dx*f,y+dy*f,{steps:3});
+      const b=await box.boundingBox();
+      assert.ok(Math.abs(b.x-Math.min(x,x+dx*f))<1 && Math.abs(b.y-Math.min(y,y+dy*f))<1
+        && Math.abs(b.width-Math.abs(dx*f))<1 && Math.abs(b.height-Math.abs(dy*f))<1,
+        "Selection tracks both the pointer and the initial press");
+    }
+    await expect(box).toHaveCSS("background-color","rgba(101, 69, 237, 0.12)");
+    await expect(box).toHaveCSS("border-top-color","rgb(101, 69, 237)");
+    if (inspectPixels) {
+      const pixels=await page.screenshot({clip:{x:284,y:198,width:20,height:20}});
+      const [r,g,b]=await page.evaluate(async encoded=>{
+        const bitmap=await createImageBitmap(await (await fetch("data:image/png;base64,"+encoded)).blob());
+        const ctx=document.createElement("canvas").getContext("2d");
+        ctx.drawImage(bitmap,0,0,1,1);
+        return [...ctx.getImageData(0,0,1,1).data];
+      },pixels.toString("base64"));
+      assert.ok(g>175 && b>r && r>g,"Selection should show a light purple tint over the board");
+    }
+    await page.mouse.up();
+    await expect(box).toHaveCount(0);
+  }
   for (const zoom of [.28,.5,1,2]) {
     await button("Reset zoom").click();
     if (zoom!==1) await client.send("Input.dispatchMouseEvent",{
@@ -64,6 +91,19 @@ try {
     await drag(corner.x+5,corner.y+5,20,-20);
     assert.ok(Math.abs((await outline.boundingBox()).width-380)<1,"Resize after offscreen edit");
     await clearSelection();
+    await checkMarquee(false,true);
+    await page.keyboard.down("Space");
+    await drag(474,424,73,-69);
+    await page.keyboard.up("Space");
+    await checkMarquee(true);
+    await button("Comments").click();
+    await expect(page.locator(".panel")).toBeVisible();
+    await page.setViewportSize({width:1030,height:706});
+    await checkMarquee();
+    await button("Comments").click();
+    await page.setViewportSize({width:1240,height:820});
+    await checkViewport();
+    await checkMarquee(true);
     for (const kind of ["Rectangle","Ellipse","Sticky note","Text","Frame"]) {
       await button(kind).click();
       await drag(410,265,360,240);
@@ -118,8 +158,15 @@ try {
       }
       await clearSelection();
     }
-    console.log("PASS",Math.round(zoom*100)+"%", "20 corner drags, cursor directions, ellipse bounds, text preservation and canvas alignment");
+    console.log("PASS",Math.round(zoom*100)+"%", "20 corner drags, cursor directions, ellipse bounds, text preservation, canvas and marquee alignment");
   }
+  await page.keyboard.press("r");
+  await drag(850,500,120,70);
+  await page.keyboard.press("0");
+  const centered=await outline.boundingBox();
+  assert.ok(Math.abs(centered.x+centered.width/2-620)<1,"Fit centers the selection");
+  await checkMarquee();
+  console.log("PASS selection after fit to content");
 } finally {
   await browser.close();
 }

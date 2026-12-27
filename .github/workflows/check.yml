@@ -67,6 +67,9 @@ jobs:
       - name: Resize handles, ellipse text and canvas alignment at four zoom levels
         working-directory: web
         run: node --import ./tests/ci-location.mjs tests/resize.mjs
+      - name: Toolbar focus, board shortcuts and text editing
+        working-directory: web
+        run: node --import ./tests/ci-location.mjs tests/shortcuts.mjs
       - name: Dashboard roles and offline permissions
         working-directory: web
         run: node --import ./tests/ci-location.mjs tests/ui-audit.mjs
