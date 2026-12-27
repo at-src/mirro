@@ -144,11 +144,32 @@ test("Shared undo detaches retained text and protects human connector endpoints"
   doc.transact(() => {
     patchObject(doc,"summary",{text:"edited by hand"})
     createObject(doc,{...sticky,id:"edge",type:"connector",from:"summary",to:"node"})
-    undoEdit(doc,inverse)
+    assert.deepEqual(undoEdit(doc,inverse),{kind:"summary",edited:["summary"],linked:["node"]})
   })
   assert.equal(objects(doc).get("summary")!.has("frameId"),false)
   assert.equal(objects(doc).has("frame"),false)
   assert.equal(objects(doc).has("node"),true)
+})
+
+test("Undo reports edited shapes once and clears invalid references on retained arrows",()=>{
+  const doc=load()
+  const inverse=doc.transact(()=>applyEdit(doc,parseEdit({job_id:"diagram",generation:1,create:[
+    {...sticky,id:"start",type:"rect"},{...sticky,id:"end",type:"ellipse"},
+    {...sticky,id:"arrow",type:"connector",from:"start",to:"end",toAngle:0}
+  ]})))
+  doc.transact(()=>{
+    patchObject(doc,"start",{text:"new name",x:900})
+    patchObject(doc,"arrow",{color:"#6545ed"})
+    objects(doc).delete("end")
+    const result=undoEdit(doc,inverse)
+    assert.deepEqual(result.edited.sort(),["arrow","start"])
+    assert.deepEqual(result.linked,[])
+    assert.equal(result.kind,"diagram")
+    const arrow=objects(doc).get("arrow")!
+    assert.equal(arrow.has("to"),false)
+    assert.equal(arrow.has("toAngle"),false)
+    assert.equal(arrow.get("from"),"start")
+  })
 })
 
 test("HTTP replacement retains Y.Text identity for independent offline range edits", () => {

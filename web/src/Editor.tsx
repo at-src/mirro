@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readVarString } from "lib0/decoding";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 import { IndexeddbPersistence } from "y-indexeddb";
@@ -26,7 +27,9 @@ import {
   Modal,
   query,
   rememberBoard,
+  refresh,
   report,
+  toast,
   token,
   useData,
   type User,
@@ -34,7 +37,7 @@ import {
 } from "./core";
 import { Inbox } from "./Dashboard";
 import { Discussion, Sharing, Versions, Facilitator, Recorder } from "./Panels";
-import type { Comment } from "./Panels";
+import type { Comment, UndoResult } from "./Panels";
 
 type Meta = { board: Board; generation: number; updates?: string[] };
 type CachedMeta = Meta & { partition?: string };
@@ -158,6 +161,25 @@ function Room({
   );
   const [panel, open] = useState(thread ? "Comments" : "");
   const [selected, select] = useState<string[]>([]);
+  const [preserved, highlight] = useState<string[]>([]);
+  const seenUndo = useRef(new Set<string>());
+  const onUndo = useCallback((result: UndoResult) => {
+    // The initiating tab can receive the HTTP receipt and socket event in either order.
+    const {operation_id, kind, edited, linked} = result;
+    if (seenUndo.current.has(operation_id)) return;
+    seenUndo.current.add(operation_id);
+    let message = `AI ${kind === "cluster" ? "clustering" : kind} undone.`;
+    if (edited.length) message += ` ${edited.length} manually edited ${edited.length === 1 ? "object was" : "objects were"} preserved.`;
+    if (linked.length) message += ` Kept ${linked.length} connected ${linked.length === 1 ? "object" : "objects"} to preserve links.`;
+    toast(message);
+    highlight([...edited, ...linked]);
+    if (canEdit) void refresh(prefix + "/ai");
+  }, [prefix, canEdit]);
+  useEffect(() => {
+    if (!preserved.length) return;
+    const timer = setTimeout(() => highlight([]), 2600);
+    return () => clearTimeout(timer);
+  }, [preserved]);
   const [menu, toggle] = useState(false);
   const [people, setPeople] = useState<(User & { color: string })[]>([]);
   const [rec, setRec] = useState(false);
@@ -192,6 +214,7 @@ function Room({
         : "/ws");
     const provider = new WebsocketProvider(wsUrl, board.id, doc, {
       params: {
+        undoNotices: "1",
         generation: String(generation),
         role: board.role,
         token: token(),
@@ -201,6 +224,9 @@ function Room({
       maxBackoffTime: 3500,
     });
     let closed = false;
+    provider.messageHandlers[4] = (_, decoder) => {
+      if (!closed) onUndo(JSON.parse(readVarString(decoder)));
+    };
     const color = ["#694de7", "#21847b", "#cb476e", "#3371d9", "#c36620"][
       doc.clientID % 5
     ];
@@ -286,6 +312,7 @@ function Room({
     };
   }, [
     cacheKey,
+    onUndo,
     freshBlank,
     generation,
     updates,
@@ -477,6 +504,7 @@ function Room({
             onSelect={select}
             onComment={showComments}
             comments={counts}
+            preserved={preserved}
           />
         </div>
         {side && (
@@ -509,6 +537,8 @@ function Room({
                 prefix={prefix}
                 selected={selected}
                 doc={session.doc}
+                onUndo={onUndo}
+                wasUndone={id => seenUndo.current.has(id)}
                 fit={() => handle.current?.fit()}
                 comments={() => showComments("")}
               />

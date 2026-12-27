@@ -156,18 +156,43 @@ export function rebaseUndo(earlier: Inverse[], later: Inverse[]) {
   return changed
 }
 
-export function undoEdit(doc: Y.Doc, inverse: Inverse[]) {
+export type UndoResult = {
+  kind: "diagram" | "cluster" | "summary" | "edit"
+  edited: string[]
+  linked: string[]
+}
+
+export function undoEdit(doc: Y.Doc, inverse: Inverse[]): UndoResult {
   // An AI-created shape is removed only when unmodified. For existing shapes
   // compare fields independently so a later human edit survives a shared undo.
   const remove = new Set<string>()
+  const edited = new Set<string>()
+  const linked = new Set<string>()
+  const entries = objects(doc)
+  // These are the three edit shapes produced by api/plans.py, including
+  // jobs recorded before undo notifications existed.
+  const kind = inverse.some(op=>op.before) ? "cluster"
+    : inverse.some(op=>op.after.type==="connector") ? "diagram"
+    : inverse.some(op=>op.after.type==="text") ? "summary" : "edit"
   for (const { id, identity: original, before, after } of [...inverse].reverse()) {
-    const item = objects(doc).get(id)
+    const item = entries.get(id)
     if (!item || (original && identity(item) !== original)) continue
     const current = item.toJSON()
     if (before === null) {
       if (isDeepStrictEqual(current, after)) remove.add(id)
+      else edited.add(id)
       continue
     }
+    // A later cluster can own the layout fields removed by rebaseUndo.
+    // Compare the remaining layout and any independent edits (e.g. text).
+    const expected = {...before, ...after}
+    for (const key of ["x","y","frameId"]) {
+      if (!Object.hasOwn(after,key)) {
+        delete expected[key]
+        delete current[key]
+      }
+    }
+    if (!isDeepStrictEqual(current, expected)) edited.add(id)
     for (const key of Object.keys(after)) {
       if (!isDeepStrictEqual(current[key], after[key])) continue
       let value = before[key]
@@ -176,22 +201,31 @@ export function undoEdit(doc: Y.Doc, inverse: Inverse[]) {
       setFields(item, { [key]: value })
     }
   }
-  if (!remove.size) return
   // Preserve endpoints referenced by a later human connector. A retained
   // summary stays editable as loose text when its AI frame is removed.
-  const entries = objects(doc)
   entries.forEach((item, id) => {
     if (remove.has(id) || item.get("type") !== "connector") return
     for (const key of ["from","to"]) {
       const target = item.get(key)
-      if (typeof target === "string") remove.delete(target)
+      if (typeof target === "string" && remove.delete(target)) linked.add(target)
     }
   })
   for (const id of remove) entries.delete(id)
-  entries.forEach(item => {
+  entries.forEach((item,id) => {
     const frame = item.get("frameId")
-    if (typeof frame === "string" && remove.has(frame)) item.delete("frameId")
+    if (typeof frame === "string" && (remove.has(frame) ||
+        (edited.has(id) && entries.get(frame)?.get("type") !== "frame"))) item.delete("frameId")
+    if (edited.has(id) && item.get("type")==="connector") {
+      for (const key of ["from","to"]) {
+        const target = item.get(key)
+        if (typeof target === "string" && !entries.has(target)) {
+          item.delete(key)
+          item.delete(key+"Angle")
+        }
+      }
+    }
   })
+  return { kind, edited:[...edited], linked:[...linked] }
 }
 
 export function applyBrowserUpdate(doc: Y.Doc, update: Uint8Array) {

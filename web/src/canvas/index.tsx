@@ -22,6 +22,7 @@ type Tool = 'select' | 'pan' | 'comment' | Kind
 type Props = {
   doc:Y.Doc; awareness:Awareness; online?:boolean; canEdit:boolean; canComment:boolean
   onSelect:(ids:string[])=>void; onComment:(id:string)=>void; comments:Record<string,number>
+  preserved?:string[]
 }
 export type CanvasHandle = {
   undo:()=>void; redo:()=>void; fit:()=>void; focus:(id:string)=>void
@@ -101,7 +102,7 @@ function SelectionToolbar({area,viewport,hasPin,children}:{
     style={{left,top}}>{children}</div>
 }
 
-const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,online=true,canEdit,canComment,onSelect,onComment,comments},ref) {
+const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,online=true,canEdit,canComment,onSelect,onComment,comments,preserved=[]},ref) {
   const store = doc.getMap<Y.Map<unknown>>('objects')
   const items = useItems(store)
   const history = useHistory(store)
@@ -600,6 +601,20 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,onl
       </Stage>
     </div>
 
+    {!!preserved.length && <svg className="mc-preserved" width="100%" height="100%" aria-hidden="true">
+      {preserved.map(id=>{
+        const r=view.get(id)
+        if (!r) return null
+        if (r.type==='connector') {
+          const [a,b]=line(r,view).map(p=>screen(p,cam))
+          return <line key={id} data-preserved={id} x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={6} opacity={.5}/>
+        }
+        const {left,top,width,height}=screenBox(r)
+        return r.type==='ellipse'
+          ? <ellipse key={id} data-preserved={id} cx={left+width/2} cy={top+height/2} rx={width/2+4} ry={height/2+4}/>
+          : <rect key={id} data-preserved={id} x={left-4} y={top-4} width={width+8} height={height+8} rx={6}/>
+      })}
+    </svg>}
     {targets.map(id=>{
       const r=id && view.get(id)
       if (!r) return null

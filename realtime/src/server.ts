@@ -21,7 +21,7 @@ const principalSchema = z.object({
 type Principal = z.infer<typeof principalSchema>
 type Peer = {
   socket: WebSocket, token: string, board: string, generation: number,
-  principal: Principal, alive: boolean, clientId?: number,
+  principal: Principal, alive: boolean, clientId?: number, undoNotices: boolean,
 }
 type Room = { peers: Set<Peer>; presence: awareness.Awareness }
 
@@ -105,6 +105,16 @@ export async function createRealtime(config: Config) {
       void pub.publish(topic, JSON.stringify({ instance, ...event })).catch(() => {})
   }
 
+  // Server-only y-websocket extension. Never replay UI feedback on join.
+  function announceUndo({board,generation,undo}:Notice) {
+    const room = rooms.get(board)
+    if (!room || !undo) return
+    const bytes = packet(4, out=>enc.writeVarString(out,JSON.stringify(undo)))
+    for (const peer of room.peers) {
+      if (peer.generation===generation && peer.undoNotices) send(peer.socket,bytes)
+    }
+  }
+
   function notice(event: Notice, local: boolean) {
     const { board, generation, seq } = event
     const room = rooms.get(board)
@@ -116,9 +126,10 @@ export async function createRealtime(config: Config) {
         else if (bytes) send(peer.socket, bytes)
       }
     }
-    // Only a watermark goes over Redis. Each replica reads the durable deltas
-    // in sequence, even if notifications are reordered or missed.
-    if (local) publish({ board, generation, seq })
+    // The durable changes still travel via the database. Only the watermark
+    // and transient feedback travel over Redis.
+    if (event.undo) announceUndo(event)
+    if (local) publish({ board, generation, seq, undo:event.undo })
   }
   const store = new Store(pool, notice, config.compactEvery)
   try { await store.init() }
@@ -137,7 +148,9 @@ export async function createRealtime(config: Config) {
         const ids = [...room.peers].flatMap(p => p.clientId === undefined ? [] : [p.clientId])
         if (ids.length) publish({ board:data.board, awareness: Buffer.from(awareness.encodeAwarenessUpdate(room.presence, ids)).toString("base64") })
       } else if (Number.isInteger(data.generation) && Number.isInteger(data.seq)) {
-        void store.refresh(data.board, data).catch(failed)
+        void store.refresh(data.board, data).then(()=>{
+          if (data.undo && rooms.get(data.board)===room) announceUndo(data)
+        }).catch(failed)
       }
     } catch (err) { failed(err) }
   })
@@ -269,7 +282,8 @@ export async function createRealtime(config: Config) {
         throw new Fault(403, "Permissions changed")
       await store.run(board, () => {
         if (socket.readyState !== WebSocket.OPEN) return
-        peer = { socket, board, generation, token, principal, alive:true }
+        peer = { socket, board, generation, token, principal, alive:true,
+          undoNotices:url.searchParams.get("undoNotices")==="1" }
         join(peer)
       }, generation, updates => {
         if (!firstHello || socket.readyState !== WebSocket.OPEN) return

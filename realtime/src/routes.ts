@@ -44,10 +44,10 @@ async function dispatch(tx: Transaction, method: string, resource: string, id: s
       if (!op) throw new Fault(404, "AI operation not found")
       if (!op.undone) {
         await tx.rebaseLater(operation_id,op.inverse)
-        doc.transact(() => undoEdit(doc, op.inverse))
+        tx.undo = {operation_id, ...doc.transact(() => undoEdit(doc, op.inverse))}
         await tx.markUndone(operation_id)
       }
-      return { ok: true }
+      return { ok: true, undo:tx.undo }
     }
   }
   throw new Fault(404, "Unknown route")

@@ -511,17 +511,27 @@ type Job = {
   error?: string;
   result?: { summary?: string };
 };
+export type UndoResult = {
+  operation_id: string;
+  kind: "diagram" | "summary" | "cluster" | "edit";
+  edited: string[];
+  linked: string[];
+};
 export function Facilitator({
   prefix,
   selected,
   doc,
   fit,
   comments,
+  onUndo,
+  wasUndone,
 }: Base & {
   selected: string[];
   doc: Y.Doc;
   fit: () => void;
   comments: () => void;
+  onUndo: (result: UndoResult) => void;
+  wasUndone: (id: string) => boolean;
 }) {
   const path = prefix + "/jobs";
   const [prompt, set] = useState("");
@@ -545,13 +555,21 @@ export function Facilitator({
     (s) =>
       doc.getMap<Y.Map<unknown>>("objects").get(s)?.get("type") === "sticky",
   );
+  const submitted = useRef("");
   useEffect(() => {
     if (job && ["completed", "failed"].includes(job.status)) {
       finish(true);
       if (job.status === "completed") {
         refresh(prefix + "/ai");
         refresh(prefix + "/comments");
-        setTimeout(fit, 350);
+        // Reopening the panel to undo an old job must not move the camera.
+        if (submitted.current === job.id) {
+          submitted.current = "";
+          const timer = setTimeout(() => {
+            if (!wasUndone(job.id)) fit();
+          }, 350);
+          return () => clearTimeout(timer);
+        }
       }
     }
   }, [job?.status]);
@@ -575,6 +593,7 @@ export function Facilitator({
         requestKey,
       );
       sessionStorage.setItem(path, created.id);
+      submitted.current = created.id;
       track(created.id);
       finish(false);
     } catch (e) {
@@ -647,10 +666,10 @@ export function Facilitator({
           key={o.operation_id}
           disabled={o.undone}
           onClick={() =>
-            api(prefix + "/ai/undo", { operation_id: o.operation_id })
-              .then(() => {
-                refresh(prefix + "/ai");
-                toast("AI undo applied");
+            api<{ undo?: UndoResult }>(prefix + "/ai/undo", { operation_id: o.operation_id })
+              .then(({ undo }) => {
+                if (undo) onUndo(undo);
+                else refresh(prefix + "/ai");
               })
               .catch(report)
           }

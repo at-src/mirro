@@ -12,6 +12,7 @@
     "@tanstack/react-query": "^5",
     "jspdf": "^4",
     "konva": "^10",
+    "lib0": "^0.2.121",
     "lucide-react": "^0.545",
     "react": "^19.2",
     "react-dom": "^19.2",

@@ -81,7 +81,8 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   }
 
   async function connect(url: string, token: string) {
-    const ws = new WebSocket(url.replace("http://","ws://") + "/ws/" + board + "?token=" + token + "&generation=1")
+    const ws = new WebSocket(url.replace("http://","ws://") + "/ws/" + board + "?token=" + token + "&generation=1&undoNotices=1")
+    const receipts:unknown[] = []
     connections.push(ws)
     const doc = load()
     const presence = new awareness.Awareness(doc)
@@ -89,7 +90,12 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
     let synced = false
     ws.on("message", data => {
       const input = dec.createDecoder(data as Buffer)
-      if (dec.readVarUint(input) === 1) {
+      const type = dec.readVarUint(input)
+      if (type === 4) {
+        receipts.push(JSON.parse(dec.readVarString(input)))
+        return
+      }
+      if (type === 1) {
         awareness.applyAwarenessUpdate(presence,dec.readVarUint8Array(input),"remote")
         return
       }
@@ -102,14 +108,14 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
     await once(ws,"open")
     ws.send(frame(out => sync.writeSyncStep1(out,doc)))
     await waitFor(() => synced)
-    return {doc,ws,presence}
+    return {doc,ws,presence,receipts}
   }
 
   assert.deepEqual(await request(a,"state"),{generation:1})
   assert.equal((await db.query("SELECT * FROM rt_boards")).rowCount,0)
   const sticky = {type:"sticky",x:40,y:50,w:160,h:160,text:"initial"}
   const {id} = await request(a,"objects",sticky)
-  const {doc,ws,presence} = await connect(b,"editor")
+  const {doc,ws,presence,receipts} = await connect(b,"editor")
   assert.equal(objects(doc).size,1)
   const badIdentity = new WebSocket(a.replace("http://","ws://")+"/ws/"+board+"?token=unknown&generation=1")
   assert.equal((await once(badIdentity,"close"))[0],4403)
@@ -202,7 +208,11 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   assert.equal(staleEdit.status,409)
   assert.equal((await request(b,"objects/"+id)).x,500)
   await request(a,"objects/"+id,{text:"Human"},"PATCH")
-  await Promise.all([a,b].map(url=>request(url,"ai/undo",{operation_id:"edit"})))
+  const replies = await Promise.all([a,b].map(url=>request(url,"ai/undo",{operation_id:"edit"})))
+  await waitFor(()=>receipts.length===1 && reader.receipts.length===1)
+  assert.deepEqual(receipts,[{operation_id:"edit",kind:"cluster",edited:[id],linked:[]}])
+  assert.deepEqual(reader.receipts,receipts)
+  assert.deepEqual(replies.flatMap(reply=>reply.undo ? [reply.undo] : []),receipts)
   assert.deepEqual((await request(a,"ai")).operations,[{operation_id:"edit",undone:true}])
   const restored = (await request(a,"objects")).objects
   assert.equal(restored.length,22)
@@ -222,6 +232,16 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   await request(b,"ai/undo",{operation_id:"second"})
   assert.deepEqual(await request(a,"objects/"+id),{...sticky,id,x:80,text:"Reviewed"})
   assert.equal((await request(a,"objects")).objects.length,22)
+  // A fully edited cluster leaves nothing to restore. Both replicas still
+  // need a receipt, once, and the operation must not invent a Yjs delta.
+  await request(a,"ai",{job_id:"no-delta",generation:1,update:[{id,x:405}]})
+  await request(b,"objects/"+id,{x:80},"PATCH")
+  const prior = (await request(a,"objects")).revision
+  await request(a,"ai/undo",{operation_id:"no-delta"})
+  await waitFor(()=>receipts.length===4 && reader.receipts.length===4)
+  assert.equal((await request(a,"objects")).revision,prior)
+  assert.deepEqual(receipts.at(-1),{operation_id:"no-delta",kind:"cluster",edited:[id],linked:[]})
+  assert.deepEqual(reader.receipts.at(-1),receipts.at(-1))
   const counts = await db.query("SELECT count(*) AS n FROM rt_updates WHERE board_id=$1",[board])
   assert.ok(Number(counts.rows[0].n) < config.compactEvery)
   const fresh = await boot()

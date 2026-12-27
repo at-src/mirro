@@ -29,16 +29,17 @@ const seed = [
   "Make signup accessible",
 ];
 const errors = [];
-async function scenario(kind) {
+async function scenario(test) {
+  const [kind, variant] = test.split("-");
   const session = await (
     await fetch(host + "/api/eval/session", { method: "POST" })
   ).json();
   const url = "/api/boards/" + session.board_id;
-  const req = async (suffix, body, method = body ? "POST" : "GET") => {
+  const req = async (suffix, body, method = body ? "POST" : "GET", role="editor") => {
     const r = await fetch(host + url + suffix, {
       method,
       headers: {
-        authorization: "Bearer " + session.editor_token,
+        authorization: "Bearer " + session[role+"_token"],
         "content-type": "application/json",
       },
       body: JSON.stringify(body),
@@ -270,7 +271,20 @@ async function scenario(kind) {
               ["rect", "ellipse", "text"].includes(o.type),
           )?.id;
     assert(subject);
-    if (kind === "summary") {
+    const preserved = [];
+    if (variant === "two") {
+      const nodes = current.filter((o)=>["rect","ellipse"].includes(o.type)).sort((a,b)=>a.x-b.x);
+      const [first, second] = nodes;
+      const surface=await b.locator(".mc-input").boundingBox();
+      const x=surface.x+92+first.x+first.w/2, y=surface.y+100+first.y+first.h/2;
+      await b.mouse.move(x,y);
+      await b.mouse.down();
+      await b.mouse.move(x+52,y,{steps:6});
+      await b.mouse.up();
+      await expect.poll(async ()=>(await read()).find(o=>o.id===first.id)?.x).toBe(first.x+52);
+      await req("/objects/"+second.id,{text:"Human clarification"},"PATCH","owner");
+      preserved.push(first.id,second.id);
+    } else if (variant !== "zero" && kind === "summary") {
       // The other user has not panned or zoomed. Edit the generated native
       // label with the regular canvas text tool before reversing the AI job.
       const object = current.find((o) => o.id === subject);
@@ -283,21 +297,52 @@ async function scenario(kind) {
       await expect
         .poll(async () => (await read()).find((o) => o.id === subject)?.text)
         .toBe("Human clarification");
-    } else {
+      preserved.push(subject);
+    } else if (variant !== "zero") {
       await req(
         "/objects/" + subject,
         { text: "Human clarification" },
         "PATCH",
       );
+      preserved.push(subject);
     }
     await btn(b, "Facilitator").click();
     const undo = b.getByRole("button", { name: /Undo AI edit/ }).first();
+    await undo.waitFor();
+    await a.waitForTimeout(450);
+    if (variant==="two") await btn(b,"Zoom out").click();
+    const camera = p=>p.locator(".mc-root").evaluate(el=>[el.style.backgroundPosition,el.style.backgroundSize,
+      ...[...el.querySelectorAll('.mc-outline')].map(n=>n.dataset.objectId)]);
+    const prior=await Promise.all(pages.map(camera));
+    const notices=[[],[]];
+    for (const [i,p] of pages.entries()) {
+      await p.exposeFunction("trackNotice",message=>notices[i].push(message));
+      await p.evaluate(()=>window.addEventListener("notice",e=>window.trackNotice(e.detail)));
+    }
     await undo.click();
-    const expected = before.length + (kind === "cluster" ? 0 : 1);
+    const expected = before.length + (kind === "cluster" ? 0 : preserved.length);
+    const message="AI "+(kind==="cluster"?"clustering":kind)+" undone."+
+      (preserved.length===0?"":preserved.length===1?" 1 manually edited object was preserved.":" 2 manually edited objects were preserved.");
+    await Promise.all(pages.map(async (p,i)=>{
+      await expect(p.locator(".notice")).toHaveText(message);
+      const rings=p.locator("[data-preserved]");
+      await expect(rings).toHaveCount(preserved.length);
+      assert.deepEqual(await rings.evaluateAll(ns=>ns.map(n=>n.dataset.preserved).sort()),[...preserved].sort());
+      assert.deepEqual(await camera(p),prior[i]);
+      if (preserved.length) {
+        await expect(rings.first()).toBeVisible();
+        await expect(rings.first()).toHaveCSS("stroke-width","2.5px");
+      }
+      await expect(rings).toHaveCount(0,{timeout:4200});
+      assert.deepEqual(notices[i],[message]);
+    }));
     await counts(expected);
     const after = await read();
-    assert(after.find((o) => o.id === subject)?.text === "Human clarification");
-    if (kind === "summary")
+    if (variant==="two") {
+      assert.equal(after.find(o=>o.id===preserved[0]).x,current.find(o=>o.id===preserved[0]).x+52);
+      assert.equal(after.find(o=>o.id===preserved[1]).text,"Human clarification");
+    } else if (variant!=="zero") assert(after.find((o) => o.id === subject)?.text === "Human clarification");
+    if (kind === "summary" && variant!=="zero")
       assert(
         !after.find((o) => o.id === subject).frameId,
         "Removed frame still referenced",
@@ -308,7 +353,13 @@ async function scenario(kind) {
           after.some((x) => x.id === o.id && x.x === o.x && x.y === o.y),
         ),
       );
-    console.log("Cross-replica undo kept human change", kind);
+    for (const item of before.filter(o=>!preserved.includes(o.id)))
+      assert.deepEqual(after.find(o=>o.id===item.id),item);
+    await Promise.all(pages.map(p=>p.reload()));
+    await counts(expected);
+    for (const p of pages) await expect(p.locator(".notice, [data-preserved]")).toHaveCount(0);
+    assert.deepEqual(await read(),after);
+    console.log("Verified both browsers and reload:", message);
   } finally {
     await Promise.all(pages.map((p) => p.close()));
   }

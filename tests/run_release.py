@@ -215,7 +215,7 @@ def main():
             run("tests/live.mjs", SIX_BROWSERS="1")
             run("tests/product.mjs")
             run("tests/ui-audit.mjs")
-            run("tests/providers.mjs","cluster","diagram","summary","critique","voice",
+            run("tests/providers.mjs","cluster","diagram-two","summary","summary-zero","critique","voice",
                 MIRRO_PROVIDER_CHECK="fixture")
         if "load" in modes:
             run("tests/benchmark.mjs", SEED_FILE=str(logs/"seed.json"), SEED_ONLY="1")

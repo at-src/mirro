@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { Pool, type PoolClient } from "pg"
 import * as Y from "yjs"
-import { objects, Fault, rebaseUndo, type Inverse } from "./document.js"
+import { objects, Fault, rebaseUndo, type Inverse, type UndoResult } from "./document.js"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS rt_boards (
@@ -38,7 +38,7 @@ ALTER TABLE rt_ai ADD COLUMN IF NOT EXISTS base_seq int;`
 
 type Revision = { generation: number; seq: number }
 type Head = Revision & { checkpoint: number }
-export type Notice = Revision & { board: string; delta?: Uint8Array }
+export type Notice = Revision & { board: string; delta?: Uint8Array; undo?: UndoResult & { operation_id: string } }
 type Sink = (notice: Notice, local: boolean) => void
 type Replay = (updates: readonly Uint8Array[]) => void
 
@@ -69,6 +69,7 @@ export class Transaction {
   constructor(private db: PoolClient, readonly board: string, readonly generation: number, readonly revision: number, readonly doc: Y.Doc) {}
   // Invalid browser bytes can change internal Yjs state without a visible event.
   resetOnError = false
+  undo?: Notice["undo"]
   restoreBytes?: Buffer
 
   async saveVersion(name: string, bytes = Y.encodeStateAsUpdate(this.doc)) {
@@ -337,7 +338,10 @@ export class Store {
       if (notice) {
         if (tx.restoreBytes) cache.replace(load(tx.restoreBytes), { ...head, ...notice })
         cache.seq = notice.seq
-        this.notify(notice, true)
+        this.notify({...notice, undo:tx.undo}, true)
+      } else if (tx.undo) {
+        // All generated shapes may have been edited. No Yjs delta is needed.
+        this.notify({board, generation:head.generation, seq:head.seq, undo:tx.undo},true)
       }
       return result
     } catch (err) {
