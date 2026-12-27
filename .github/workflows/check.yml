@@ -22,6 +22,7 @@ jobs:
       DATABASE_URL: postgresql://mirro:ephemeral@127.0.0.1:5432/mirro_test
       REDIS_URL: redis://127.0.0.1:6379/0
       REALTIME_URL: http://127.0.0.1:4000
+      BASE_URL: http://127.0.0.1:4173
       ENABLE_EVAL: 'true'
       INTERNAL_SECRET: isolated-ci-service
       JWT_SECRET: ephemeral-runner-test-signing-material
@@ -47,18 +48,25 @@ jobs:
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:4000/health
           cd api
           MIRRO_TEST_REALTIME=1 python -m pytest -q --assert=plain
-      - name: Browser tests with local providers disabled
+      - name: Start browser test services with local providers disabled
         run: |
           python -m uvicorn main:app --app-dir api &
           curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8000/api/health
           cd web
           npm run preview -- --host 127.0.0.1 &
-          export BASE_URL=http://127.0.0.1:4173
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL"
-          SIX_BROWSERS=1 node tests/live.mjs
-          node tests/product.mjs
-          node tests/connectors.mjs
-          node tests/ui-audit.mjs
+      - name: Six-browser collaboration and recovery
+        working-directory: web
+        run: SIX_BROWSERS=1 node --import ./tests/ci-location.mjs tests/live.mjs
+      - name: Workspace, dashboard, template and sharing flows
+        working-directory: web
+        run: node --import ./tests/ci-location.mjs tests/product.mjs
+      - name: Connector persistence
+        working-directory: web
+        run: node --import ./tests/ci-location.mjs tests/connectors.mjs
+      - name: Dashboard roles and offline permissions
+        working-directory: web
+        run: node --import ./tests/ci-location.mjs tests/ui-audit.mjs
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 20
