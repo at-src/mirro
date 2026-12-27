@@ -61,16 +61,41 @@ try {
   await count(1);
   await page.mouse.click(500,410);
   const before=await outline.boundingBox();
-  await page.keyboard.down("Space");
-  await page.mouse.move(500,410);
-  await page.mouse.down();
-  await page.mouse.move(560,455,{steps:4});
-  await page.mouse.up();
-  await page.keyboard.up("Space");
+  // Moving one note can look like a successful pan. Check the camera as
+  // well as the note, including when the mouse reaches the board first.
+  const grid=()=>page.locator(".mc-root").evaluate(el=>
+    [el.style.backgroundPositionX,el.style.backgroundPositionY].map(parseFloat));
+  async function pan(x,y,dx,dy,mouseFirst=false) {
+    const [left,top]=await grid();
+    await page.mouse.move(x,y);
+    if (mouseFirst) await page.mouse.down();
+    await page.keyboard.down("Space");
+    if (!mouseFirst) await page.mouse.down();
+    await page.mouse.move(x+dx,y+dy,{steps:5});
+    await expect.poll(grid).toEqual([left+dx,top+dy]);
+    await expect(page.locator(".mc-marquee")).toHaveCount(0);
+    await page.mouse.up();
+    await page.keyboard.up("Space");
+    await count(1);
+  }
+  await pan(500,410,60,45);
+  await pan(560,455,-60,-45,true);
+  await pan(500,410,60,45);
   const after=await outline.boundingBox();
   assert.equal(after.x-before.x,60);
   assert.equal(after.y-before.y,45);
   await active("select");
+  await pan(300,245,80,30,true);
+  await pan(380,275,-80,-30);
+  await tool("rect").click();
+  await pan(560,455,25,15);
+  await active("rect");
+  await pan(585,470,-25,-15,true);
+  await active("rect");
+  await key("v");
+  await page.mouse.click(560,455);
+  await expect(outline).toHaveCount(1);
+  assert.deepEqual(await outline.boundingBox(),after);
   console.log("PASS copy, paste, duplicate, delete, backspace, undo, redo and temporary pan");
 
   await page.mouse.dblclick(560,455);

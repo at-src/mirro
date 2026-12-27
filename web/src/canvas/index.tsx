@@ -113,6 +113,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   const [tool,setTool] = useState<Tool>('select')
   const [locked,setLocked] = useState(false)
   const [space,setSpace] = useState(false)
+  const spaceHeld = useRef(false)
   const [selected,select] = useState<string[]>([])
   const [editing,edit] = useState<string>()
   const [marquee,setMarquee] = useState<Box>()
@@ -289,6 +290,16 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     return best
   }
   const resizeCursor=(index:number)=>index%2 ? 'nesw-resize' : 'nwse-resize'
+  function startPan(pos:Point) {
+    // Space may arrive just after pointer-down. Discard any uncommitted
+    // object preview and start at the current pointer, without a jump.
+    cancel()
+    gesture.current = {mode:'pan',camera:cam,start:pos}
+  }
+  function panTo(g:Extract<Gesture,{mode:'pan'}>,pos:Point) {
+    const d = delta(pos,g.start)
+    setCam({...g.camera,x:g.camera.x+d.x,y:g.camera.y+d.y})
+  }
   function down(e:Pointer<HTMLDivElement>) {
     if (e.button>1) return
     if (e.button===1) e.preventDefault()
@@ -306,8 +317,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       setMarquee(undefined)
       return
     }
-    if (tool==='pan' || space || e.button===1) {
-      gesture.current = {mode:'pan',camera:cam,start:pos}
+    if (tool==='pan' || spaceHeld.current || e.button===1) {
+      startPan(pos)
       return
     }
     const index = handleAt(p)
@@ -395,6 +406,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId,pos)
     const g = gesture.current
     if (!g) {
+      if (spaceHeld.current) return
       const idx = handleAt(p)
       if (idx>=0) {
         setSnap(undefined)
@@ -408,8 +420,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       }
       setHover(objectAt(p) ? 'move' : '')
     } else if (g.mode==='pan') {
-      const d = delta(pos,g.start)
-      setCam({...g.camera,x:g.camera.x+d.x,y:g.camera.y+d.y})
+      panTo(g,pos)
     } else if (g.mode==='pinch') {
       if (pointers.current.size>=2) {
         const {mid,distance} = pair(pointers.current)
@@ -431,6 +442,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     const g = gesture.current
     if (!g) return
     cancel()
+    if (g.mode==='pan') return panTo(g,local(e))
     const p = world(local(e),cam)
     if (g.mode==='select' && dist(g.start,p)*z>3) {
       const b = box(g.start,p)
@@ -476,8 +488,18 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
         cancel()
         shortcut('select')
         select([])
-      } else if (k===' ') setSpace(true)
-      else if (k==='enter' && single) beginEdit(single)
+      } else if (k===' ') {
+        // Pointer events can arrive before React renders the hand cursor.
+        if (!spaceHeld.current) {
+          spaceHeld.current=true
+          setSpace(true)
+          setHover('')
+          setSnap(undefined)
+          const [pos]=pointers.current.values()
+          if (pointers.current.size===1 && gesture.current?.mode!=='pan' && gesture.current?.mode!=='pinch')
+            startPan(pos)
+        }
+      } else if (k==='enter' && single) beginEdit(single)
       else if (k==='0') fit()
       else if ((k==='delete'||k==='backspace') && canEdit) remove()
       else {
@@ -487,8 +509,10 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       }
       e.preventDefault()
     }
-    function release(e:KeyboardEvent) { if (e.key===' ') setSpace(false) }
-    function blur() { setSpace(false); pointers.current.clear(); cancel() }
+    function release(e:KeyboardEvent) {
+      if (e.key===' ') { spaceHeld.current=false; setSpace(false) }
+    }
+    function blur() { spaceHeld.current=false; setSpace(false); pointers.current.clear(); cancel() }
     window.addEventListener('keydown',key)
     window.addEventListener('keyup',release)
     window.addEventListener('blur',blur)
@@ -507,7 +531,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     }))
   }
   const pitch = 24*z*Math.pow(2,Math.ceil(Math.log2(13/(24*z))))
-  const cursor = tool==='pan'||space ? 'grab' : single && hover.endsWith('-resize') ? hover
+  const cursor = gesture.current?.mode==='pan' ? 'grabbing' : tool==='pan'||space ? 'grab' : single && hover.endsWith('-resize') ? hover
     : tool==='text' ? 'text' : tool!=='select' ? 'crosshair' : hover || 'default'
   const screenBox = (r:Box)=>({left:cam.x+z*r.x,top:cam.y+z*r.y,width:z*r.w,height:z*r.h})
   const wire = ghosts.length===1 && ghosts[0].type==='connector' && gesture.current?.mode!=='move'
@@ -528,10 +552,11 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     <div className="mc-input" ref={surface} tabIndex={0} role="application" aria-label="Whiteboard" style={{cursor}}
       onPointerDown={down} onPointerMove={move} onPointerUp={up}
       onPointerCancel={e=>{pointers.current.delete(e.pointerId);cancel()}}
+      onLostPointerCapture={e=>{if (pointers.current.delete(e.pointerId)) cancel()}}
       onPointerLeave={()=>{setSnap(undefined);awareness.setLocalStateField('cursor',null)}}
       onDoubleClick={e=>{
         const p = world(local(e),cam)
-        if (tool==='select') beginEdit(objectAt(p))
+        if (tool==='select' && !spaceHeld.current) beginEdit(objectAt(p))
       }}>
       <Stage width={size.x} height={size.y} listening={false}>
         <Layer listening={false}>
