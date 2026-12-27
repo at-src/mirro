@@ -43,7 +43,7 @@ The worker requested deepseek-flash with thinking disabled, JSON mode and a Pyda
 | Summary undo regression | 233 | 81 | 0.00008355 |
 | **Total** | **1,322** | **604** | **0.00056070** |
 
-The spending guard allocated $0.00112140 at peak rates against the $0.30 cap. There were no unsettled reservations. The provider's balance endpoint returned the same two-decimal value before and after, so the exact invoice debit cannot be distinguished. Account balances and credentials are intentionally absent from this public-facing report. Pascal billing is separate. The transcript response did not include a monetary charge.
+The spending guard allocated $0.00112140 at peak rates against the configured budget. There were no unsettled reservations. The provider's balance endpoint returned the same two-decimal value before and after, so the exact invoice debit cannot be distinguished. Account balances and credentials are intentionally absent from this public-facing report. Pascal billing is separate. The transcript response did not include a monetary charge.
 
 ## Repeat deliberately
 

@@ -73,6 +73,8 @@ def server(monkeypatch):
         monkeypatch.setattr(facilitation, "PASCAL_BASE", base + "/v1")
         for key in ("DEEPSEEK", "PASCAL"):
             monkeypatch.setenv(key + "_API_KEY", "test-provider")
+        monkeypatch.setenv("DEEPSEEK_BUDGET_USD", "1")
+        monkeypatch.setenv("DEEPSEEK_RESERVE_USD", "0.50")
         monkeypatch.setenv("PASCAL_MODEL", "whisper-large-v3-turbo")
         monkeypatch.setenv("ENABLE_EVAL", "true")
         try:

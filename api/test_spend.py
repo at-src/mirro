@@ -22,6 +22,22 @@ def test_peak_and_offpeak_rates():
     assert deepseek.estimate(cost, datetime(2026, 12, 26, 6, tzinfo=timezone.utc)) == cost // 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["DEEPSEEK_BUDGET_USD", "DEEPSEEK_RESERVE_USD"])
+@pytest.mark.parametrize("value", [None, "", " ", "0", "-1", "NaN", "Infinity", "invalid", "1e999", "0.0000000001"])
+async def test_invalid_limits_block_before_provider_access(monkeypatch, setting, value):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-provider")
+    monkeypatch.setenv("DEEPSEEK_BUDGET_USD", "1")
+    monkeypatch.setenv("DEEPSEEK_RESERVE_USD", "2")
+    if value is None:
+        monkeypatch.delenv(setting)
+    else:
+        monkeypatch.setenv(setting, value)
+    monkeypatch.setattr(deepseek.httpx, "AsyncClient", lambda **kwargs: pytest.fail("provider contacted"))
+    with pytest.raises(deepseek.Problem, match="spending limits"):
+        await deepseek.complete(uuid(), "summary", [])
+
+
 def test_concurrent_budget_claims(monkeypatch):
     if not os.getenv("DATABASE_URL", "").endswith("_test"):
         pytest.skip("requires isolated test database")
@@ -30,15 +46,17 @@ def test_concurrent_budget_claims(monkeypatch):
     # A separate table avoids disturbing usage rows in the main ledger.
     ledger=usage.to_metadata(sa.MetaData(), name="spend_test_"+uuid().replace("-",""))
     monkeypatch.setattr(deepseek,"usage",ledger)
-    monkeypatch.setenv("DEEPSEEK_BUDGET_USD", "100")
+    monkeypatch.setenv("DEEPSEEK_BUDGET_USD", "1.00")
+    monkeypatch.setenv("DEEPSEEK_RESERVE_USD", "0.50")
+    limits = deepseek.spending_limits()
     async def exercise():
         async with engine.begin() as conn:
             await conn.run_sync(ledger.create)
-        async def claim(available="1.30"):
-            return await deepseek.reserve(uuid(),"summary",160_000_000,Decimal(available))
+        async def claim(available="3.00"):
+            return await deepseek.reserve(uuid(),"summary",600_000_000,Decimal(available),limits)
         try:
             with pytest.raises(deepseek.Problem, match="reserved"):
-                await claim("0.95")
+                await claim("1.099999999")
             results=await asyncio.gather(claim(),claim(),return_exceptions=True)
             winners=[x for x in results if isinstance(x,str)]
             assert len(winners)==1 and sum(isinstance(x,deepseek.Problem) for x in results)==1
@@ -46,7 +64,7 @@ def test_concurrent_budget_claims(monkeypatch):
             with pytest.raises(deepseek.Problem, match="budget"):
                 await claim()
             await deepseek.record(winners[0],{"prompt_tokens":100,"completion_tokens":20},200,datetime.now(timezone.utc))
-            assert await claim()
+            assert await claim("1.10")
         finally:
             async with engine.begin() as conn:
                 await conn.run_sync(ledger.drop)
@@ -87,14 +105,16 @@ def test_duplicate_billing_and_stale_balance(monkeypatch):
     monkeypatch.setenv("INTERNAL_SECRET", "test-internal")
     ledger = usage.to_metadata(sa.MetaData(), name="spend_test_"+uuid().replace("-",""))
     monkeypatch.setattr(deepseek,"usage",ledger)
-    monkeypatch.setenv("DEEPSEEK_BUDGET_USD","0.30")
+    monkeypatch.setenv("DEEPSEEK_BUDGET_USD","1")
+    monkeypatch.setenv("DEEPSEEK_RESERVE_USD","0.50")
+    limits = deepseek.spending_limits()
     now = datetime.now(timezone.utc)
     async def check():
         async with engine.begin() as conn:
             await conn.run_sync(ledger.create)
         try:
             async def reserve(job_id):
-                return await deepseek.reserve(job_id,"summary",1_000_000,Decimal("1.30"))
+                return await deepseek.reserve(job_id,"summary",1_000_000,Decimal("1.30"),limits)
             job_id = uuid()
             attempts = await asyncio.gather(reserve(job_id),reserve(job_id),return_exceptions=True)
             ids = [value for value in attempts if isinstance(value,str)]
@@ -109,16 +129,12 @@ def test_duplicate_billing_and_stale_balance(monkeypatch):
             async with engine.connect() as conn:
                 assert await conn.scalar(sa.select(ledger.c.peak_nusd))==54_000
             with pytest.raises(deepseek.Problem,match="reserved"):
-                await deepseek.reserve(uuid(),"summary",1_000_000,Decimal("0.801"),settled_before=0)
+                await deepseek.reserve(uuid(),"summary",1_000_000,Decimal("0.501"),limits,settled_before=0)
             rejected = uuid()
             await deepseek.record(await reserve(rejected),None,429,now)
             assert await reserve(rejected)
             with pytest.raises(deepseek.Problem,match="duplicate"):
                 await reserve(rejected)
-            for value in ("NaN", "Infinity", "-1", "0", "invalid"):
-                monkeypatch.setenv("DEEPSEEK_BUDGET_USD",value)
-                with pytest.raises(deepseek.Problem,match="budget"):
-                    await reserve(uuid())
         finally:
             async with engine.begin() as conn:
                 await conn.run_sync(ledger.drop)

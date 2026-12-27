@@ -19,9 +19,11 @@ children = []
 
 def start(args, directory, **overrides):
     child_env = {**env, **overrides}
-    for key, consumer in [("DEEPSEEK_API_KEY","worker.py"), ("PASCAL_API_KEY","uvicorn")]:
-        if consumer not in args:
+    if "worker.py" not in args:
+        for key in ("DEEPSEEK_API_KEY", "DEEPSEEK_BUDGET_USD", "DEEPSEEK_RESERVE_USD"):
             child_env.pop(key, None)
+    if "uvicorn" not in args:
+        child_env.pop("PASCAL_API_KEY", None)
     if directory == "web":
         for key in ("DATABASE_URL", "JWT_SECRET", "INTERNAL_SECRET", "POSTGRES_PASSWORD", "REDIS_URL"):
             child_env.pop(key, None)

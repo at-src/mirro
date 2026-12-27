@@ -18,6 +18,7 @@ port = int(os.environ["LAB_FIXTURE_PORT"])
 deepseek.BASE = f'http://127.0.0.1:{port}'
 facilitation.PASCAL_BASE = deepseek.BASE + '/v1'
 os.environ.update(DEEPSEEK_API_KEY='test-provider', PASCAL_API_KEY='test-provider')
+os.environ.update(DEEPSEEK_BUDGET_USD='1', DEEPSEEK_RESERVE_USD='0.50')
 
 
 class Endpoint(ModelEndpoint):

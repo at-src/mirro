@@ -12,7 +12,7 @@ Follow the [quick start](../README.md#run-locally). The [Compose file](../compos
 | `SITE_ADDRESS` | Leave `:80` for local HTTP. Use the public hostname for Caddy's automatic HTTPS. |
 | `MIRRO_HTTP_BIND`, `MIRRO_HTTPS_BIND` | Defaults are 80 and 443. For a local alternate port use values such as `127.0.0.1:18080` and `127.0.0.1:18443`. |
 | `ENABLE_EVAL` | Off by default. When enabled, anyone with access can create test boards and role tokens. Disable after assessment. |
-| `DEEPSEEK_API_KEY`, `DEEPSEEK_BUDGET_USD` | Worker only. The aggregate cap cannot exceed USD 0.30 per database. The worker also checks the available account balance and protects a USD 0.80 reserve. |
+| `DEEPSEEK_API_KEY`, `DEEPSEEK_BUDGET_USD`, `DEEPSEEK_RESERVE_USD` | Worker only. Set the key, cumulative spending cap per database and minimum provider balance in the private `.env` file. Both amounts must be positive decimal USD values. Missing or invalid limits disable inference. Use the same settings on every worker. |
 | `PASCAL_API_KEY`, `PASCAL_MODEL` | API only. Speech defaults to `whisper-large-v3-turbo`. |
 
 Keep environment files outside the Docker build contexts. Never use a `VITE_` variable for a credential. Recreate the affected service after changing its environment. [Provider and retry details](../api/README.md) explain the separate usage ledger and the limits of cost estimates.

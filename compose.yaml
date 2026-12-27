@@ -78,7 +78,8 @@ services:
     environment:
       <<: *api
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      DEEPSEEK_BUDGET_USD: ${DEEPSEEK_BUDGET_USD:-0.30}
+      DEEPSEEK_BUDGET_USD: ${DEEPSEEK_BUDGET_USD:-}
+      DEEPSEEK_RESERVE_USD: ${DEEPSEEK_RESERVE_USD:-}
     depends_on:
       realtime: {condition: service_healthy}
   web:

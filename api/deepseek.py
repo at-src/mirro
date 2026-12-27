@@ -1,6 +1,7 @@
 """DeepSeek Flash only. Monetary arithmetic uses integer billionths of a US dollar."""
 import json
 import os
+import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -14,8 +15,6 @@ BASE = "https://api.deepseek.com"
 MODEL = "deepseek-flash"
 MAX_OUTPUT = {"cluster": 1700, "diagram": 1900, "summary": 1100, "critique": 1350}
 DOLLAR = 1_000_000_000
-RESERVE = Decimal("0.80")
-MAX_SPEND = Decimal("0.30")
 MAX_INPUT_BYTES = 240_000
 MAX_OUTPUT_BYTES = 64_000
 
@@ -58,14 +57,21 @@ async def balance(client):
     raise Problem("DeepSeek USD balance unavailable.")
 
 
-async def reserve(job_id, kind, ceiling, available, settled_before=None):
-    try:
-        budget = Decimal(os.getenv("DEEPSEEK_BUDGET_USD", "0.30"))
-    except InvalidOperation:
-        raise Problem("Invalid inference budget.") from None
-    if not budget.is_finite() or budget <= 0 or ceiling <= 0:
+def spending_limits():
+    def amount(name):
+        raw = os.getenv(name, "").strip()
+        # Plain USD amounts with at most the ledger's nine fractional digits.
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,9})?", raw) or Decimal(raw) <= 0:
+            raise Problem("DeepSeek spending limits are missing or invalid.")
+        return Decimal(raw)
+
+    return amount("DEEPSEEK_BUDGET_USD"), amount("DEEPSEEK_RESERVE_USD")
+
+
+async def reserve(job_id, kind, ceiling, available, limits, settled_before=None):
+    cap, floor = limits
+    if ceiling <= 0:
         raise Problem("Inference budget disabled.")
-    cap = min(MAX_SPEND, budget)
     async with engine.begin() as conn:
         # One lock per database, shared across workers and retry attempts.
         await conn.execute(sa.text("SELECT pg_advisory_xact_lock(56007126)"))
@@ -86,7 +92,7 @@ async def reserve(job_id, kind, ceiling, available, settled_before=None):
         # pending set but not yet have been reflected in the returned balance.
         settled = (spent or 0) - (pending or 0)
         concurrent = max(0, settled - settled_before) if settled_before is not None else 0
-        if (available - RESERVE) * DOLLAR < (pending or 0) + concurrent + ceiling:
+        if (available - floor) * DOLLAR < (pending or 0) + concurrent + ceiling:
             raise Problem("This request would use the reserved DeepSeek balance.")
         rid = uuid()
         await conn.execute(usage.insert().values(
@@ -121,6 +127,7 @@ async def complete(job_id, kind, messages):
     key = os.getenv("DEEPSEEK_API_KEY")
     if not key:
         raise Problem("DeepSeek is not configured on the worker.")
+    limits = spending_limits()
     size = sum(len(m["content"].encode("utf-8")) for m in messages)
     if size > MAX_INPUT_BYTES:
         raise Problem("Board context is too large. Select fewer items or shorten the text.")
@@ -134,7 +141,7 @@ async def complete(job_id, kind, messages):
         async with engine.connect() as conn:
             settled = await conn.scalar(sa.select(sa.func.sum(usage.c.peak_nusd))) or 0
         available = await balance(client)
-        rid = await reserve(job_id, kind, ceiling, available, settled)
+        rid = await reserve(job_id, kind, ceiling, available, limits, settled)
         when = datetime.now(timezone.utc)
         try:
             response = await client.post("/chat/completions", json=body)

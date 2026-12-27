@@ -87,7 +87,8 @@ def isolated(monkeypatch, tmp_path):
         monkeypatch.setenv("INTERNAL_SECRET", "test")
         monkeypatch.setenv("REALTIME_FALLBACK_URL", "")
         monkeypatch.setenv("DEEPSEEK_API_KEY", "test-provider")
-        monkeypatch.setenv("DEEPSEEK_BUDGET_USD", "0.30")
+        monkeypatch.setenv("DEEPSEEK_BUDGET_USD", "1")
+        monkeypatch.setenv("DEEPSEEK_RESERVE_USD", "0.50")
         monkeypatch.setattr(deepseek, "BASE", http.origin)
         async def state(*_):
             return {"generation":1}
@@ -138,6 +139,7 @@ def child(http):
     env = {k:os.environ[k] for k in (
         "PATH","SYSTEMROOT","WINDIR","TEMP","TMP","DATABASE_URL","REDIS_URL",
         "JWT_SECRET","INTERNAL_SECRET","DEEPSEEK_API_KEY",
+        "DEEPSEEK_BUDGET_USD","DEEPSEEK_RESERVE_USD",
     ) if k in os.environ}
     env.update(REALTIME_URL=http.origin, TEST_STREAM=worker.STREAM, TEST_HEARTBEAT=str(worker.HEARTBEAT),
                TEST_BOARD=http.board_id)

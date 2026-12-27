@@ -89,7 +89,7 @@ cd mirro
 cp .env.example .env
 ```
 
-Generate three independent values with `openssl rand -hex 32` or a password manager. Put one each in `POSTGRES_PASSWORD`, `INTERNAL_SECRET` and `JWT_SECRET`. Keep provider keys empty for ordinary editing. The optional AI and speech features require server-side keys. See [all settings](.env.example) and [native setup and HTTPS deployment](docs/DEPLOYMENT.md).
+Generate three independent values with `openssl rand -hex 32` or a password manager. Put one each in `POSTGRES_PASSWORD`, `INTERNAL_SECRET` and `JWT_SECRET`. Keep provider keys empty for ordinary editing. For AI, set the DeepSeek key, spending cap and balance reserve in your private `.env`. Speech uses a separate PascalAI key. See [all settings](.env.example) and [native setup and HTTPS deployment](docs/DEPLOYMENT.md).
 
 ```sh
 docker compose config -q
