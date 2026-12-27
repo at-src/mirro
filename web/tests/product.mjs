@@ -51,9 +51,48 @@ async function checkInvites(page) {
   await expect(button(page, "Revoking…")).toBeDisabled();
   await expect(copy).toBeDisabled();
   release();
-  await expect(revoke).toHaveCount(0);
+  await expect(page.getByText("editor · Active link", {exact:true})).toHaveCount(0);
   await expect(input).toHaveCount(0);
   await page.unroute(apiPath, delay);
+  // Lose the first creation response after commit. The recovery POST
+  // must copy the exact ID found by the follow-up read.
+  let createdId;
+  let retriedId;
+  let releaseResponse;
+  const responseGate = new Promise(resolve => { releaseResponse = resolve; });
+  let deletes = 0;
+  const drop = async route => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      if (createdId) retriedId = req.postDataJSON().existing_id;
+      else {
+        const res = await route.fetch();
+        createdId = (await res.json()).id;
+        await responseGate;
+        return route.abort();
+      }
+    }
+    if (req.method() === "DELETE") {
+      deletes++;
+      if (deletes === 1) return route.abort(); // request never arrived
+      await route.fetch(); // commit succeeded, response never arrived
+      return route.abort();
+    }
+    await route.continue();
+  };
+  await page.route(apiPath, drop);
+  await create.click();
+  await expect(input).toBeVisible({timeout:10000});
+  releaseResponse();
+  assert.ok(createdId && createdId === retriedId);
+  await revoke.click();
+  // The button temporarily reads "Revoking…". Wait for the actual row to leave.
+  await expect(page.getByText("editor · Active link", {exact:true})).toHaveCount(0);
+  await expect(input).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  assert.equal(deletes,2);
+  await page.unroute(apiPath, drop);
+  console.log("Recovered a lost creation response, dropped revoke and lost retry response");
   await create.click();
   assert.ok(await input.inputValue() !== first);
   await role.selectOption("commenter");
@@ -265,16 +304,35 @@ async function checkWorkspaces(page) {
   console.log("Workspace creation, rename, validation, cancellation and deletion passed");
 }
 try {
-  await owner.goto(base);
+  // Cold visit with no cached scripts. Keep the app download blocked
+  // until a user has filled and submitted the registration form.
+  let resume;
+  const stalled = new Promise(resolve => { resume = resolve; });
+  const hold = async route => {
+    if (route.request().resourceType() === "script") await stalled;
+    await route.continue();
+  };
+  await owner.route("**/*",hold);
+  await owner.goto(base,{waitUntil:"commit"});
+  await expect(owner.getByLabel("Email")).toBeVisible();
+  await expect(owner.locator(".auth")).toHaveCSS("display","grid");
   await owner.screenshot({ path: "test-results/auth.png" });
   const redundant = [];
+  let registrations = 0;
   const track = (request) => {
+    if (new URL(request.url()).pathname === "/api/auth/register") registrations++;
     if (request.isNavigationRequest() || new URL(request.url()).pathname === "/api/me")
       redundant.push(new URL(request.url()).pathname);
   };
   owner.on("request", track);
   const account = await register(owner, "Morgan");
+  await expect(button(owner, "Connecting…")).toBeDisabled();
+  assert.equal(registrations,0);
+  resume();
   await button(owner, "New board").waitFor();
+  await owner.unroute("**/*",hold);
+  assert.equal(registrations,1);
+  console.log("Cold form accepted early input and submitted exactly once after the app arrived");
   owner.off("request", track);
   assert.deepEqual(redundant, []);
   const logout = button(owner, "Log out");
@@ -330,6 +388,20 @@ try {
   await owner.locator(".composer textarea").fill("Thanks!");
   await button(owner, "Post").click();
   await expect(guest.getByText("Thanks!")).toBeVisible({ timeout: 8000 });
+  await button(owner, "Share").click();
+  const commenterLink = owner.locator(".dialog .sep").filter({hasText:"commenter · Active link"});
+  await commenterLink.getByRole("button",{name:"Revoke"}).click();
+  await expect(commenterLink).toHaveCount(0);
+  await expect(button(owner, "Remove Alex from board")).toBeVisible();
+  const access = await guest.evaluate(async ({id, invite}) => {
+    const headers = {Authorization:"Bearer "+localStorage.token, "Content-Type":"application/json"};
+    const join = await fetch("/api/join", {method:"POST", headers, body:JSON.stringify({token:invite})});
+    const board = await fetch("/api/boards/"+id, {headers});
+    return [join.status, (await board.json()).role];
+  }, {id, invite:link.split("/").pop()});
+  assert.deepEqual(access,[404,"commenter"]);
+  await button(owner, "Close").click();
+  console.log("Revoked URL is invalid and prior membership remains visible");
   console.log(
     "Registered two users, template, share link, commenter permissions, mention, notification and reply passed",
   );

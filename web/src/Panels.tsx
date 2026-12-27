@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  ApiError,
   Avatar,
   ErrorBox,
   Modal,
@@ -193,6 +194,38 @@ export function Discussion({
 }
 type Share = { id: string; role: string; created_at: string; reusable: boolean };
 type Shares = { shares: Share[] };
+type Invite = {id: string; token: string; created_at: string};
+
+async function saveInvite(path: string, role: string, current: Share | undefined, revoke: Share | undefined, checking: () => void) {
+  const list = () => api<Shares>(path, undefined, "GET", undefined, AbortSignal.timeout(2500));
+  const copy = (existing_id?: string) =>
+    api<Invite>(path, {role, existing_id}, "POST", undefined, AbortSignal.timeout(3000));
+  const remove = async (id: string) => {
+    await api(path + "/" + id, undefined, "DELETE", undefined, AbortSignal.timeout(3000));
+  };
+  try {
+    return revoke ? await remove(revoke.id) : await copy(current?.id);
+  } catch (e) {
+    if (e instanceof ApiError && e.status < 500) throw e;
+    // A lost response does not tell us whether PostgreSQL committed the action.
+    // Never create an invitation again on an ambiguous result.
+    checking();
+    const latest = await list();
+    if (revoke) {
+      if (!latest.shares.some(s => s.id === revoke.id)) return;
+      try {
+        await remove(revoke.id); // A replacement always has a different ID.
+      } catch (retryError) {
+        if ((await list()).shares.some(s => s.id === revoke.id)) throw retryError;
+      }
+      return;
+    }
+    const found = latest.shares.find(s => s.role === role && s.reusable);
+    if (!found || (current && current.id !== found.id))
+      throw new Error("Could not confirm this invitation. Check the current links and try again.");
+    return copy(found.id);
+  }
+}
 
 export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
   const [role, setRole] = useState("editor");
@@ -204,7 +237,8 @@ export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
     open.current = true;
     return () => { open.current = false; };
   }, []);
-  const members = useData<{ members: Member[] }>(prefix + "/members");
+  // A collaborator may join from another browser while the dialog is open.
+  const members = useData<{ members: Member[] }>(prefix + "/members", 5000);
   const path = prefix + "/shares";
   const links = useData<Shares>(path, undefined, owner);
   const shares = owner ? links.data?.shares ?? [] : [];
@@ -222,16 +256,11 @@ export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
     if (pending) return;
     setPending(revoke?.id ?? "copy");
     setError(undefined);
-    const signal = AbortSignal.timeout(12000);
     try {
       let added: Share | undefined;
       let url: string | undefined;
-      if (revoke) {
-        await api(path + "/" + revoke.id, undefined, "DELETE", undefined, signal);
-      } else {
-        const result = await api<{id: string; token: string; created_at: string}>(
-          path, {role, existing_id: current?.id}, "POST", undefined, signal,
-        );
+      const result = await saveInvite(path, role, current, revoke, () => setPending("checking"));
+      if (result) {
         added = {id: result.id, role, created_at: result.created_at, reusable: true};
         url = location.origin + "/join/" + result.token;
       }
@@ -246,13 +275,16 @@ export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
       if (added && url) {
         setLink({id: added.id, url});
         void copy(url);
-      } else {
+      } else if (revoke) {
         if (link?.id === revoke?.id) setLink(undefined);
+        void refresh(prefix + "/members");
         toast("Link revoked. Existing members keep their access.");
       }
     } catch (e) {
       setLink(undefined);
-      setError(signal.aborted ? new Error("The request timed out. Check the links and try again.") : e);
+      setError(e instanceof TypeError || (e instanceof DOMException && e.name === "TimeoutError")
+        ? new Error(revoke ? "Could not verify revocation. Treat this link as active until confirmed."
+          : "Unable to verify the invitation. Check your connection and try again.") : e);
     } finally {
       setPending("");
       void refresh(path);
@@ -299,7 +331,8 @@ export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
                 : current ? "Copy link" : "Create and copy link"}
             </button>
           </div>
-          <small>Anyone with this link can join as {role === "editor" ? "an" : "a"} {role}.</small>
+          <small role="status">{pending === "checking" ? "Checking the current links…"
+            : `Anyone with this link can join as ${role === "editor" ? "an" : "a"} ${role}.`}</small>
           <ErrorBox error={error || links.error} />
         </>
       )}
@@ -329,6 +362,7 @@ export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
         </div>
       ))}
       <h3>People with access</h3>
+      {owner && <p><small>Revoking a link stops new joins. To remove someone who already joined, use the trash icon beside their name.</small></p>}
       <ErrorBox error={members.error} />
       {members.data?.members.map((m) => (
         <div className="row sep" key={m.id}>
@@ -341,7 +375,7 @@ export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
                 value={m.role}
                 change={(v) => update(m.id, v)}
               />
-              <button title="Remove" onClick={() => update(m.id)}>
+              <button title="Remove" aria-label={"Remove " + m.name + " from board"} onClick={() => update(m.id)}>
                 <Trash2 />
               </button>
             </>

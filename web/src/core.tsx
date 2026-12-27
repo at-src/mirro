@@ -102,7 +102,10 @@ export async function api<T = unknown>(
     await new Promise((resolve) => setTimeout(resolve, 400));
     res = await send();
   }
-  const value = await res.json().catch(() => null);
+  const value = await res.json().catch(() => {
+    signal?.throwIfAborted();
+    return null;
+  });
   if (!res.ok) {
     if (res.status === 401 && path === "/me") logout();
     const detail = value?.detail;
