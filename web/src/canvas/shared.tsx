@@ -4,16 +4,26 @@ import type { Awareness } from 'y-protocols/awareness'
 import { extent, line, plainText, replaceText, sizes, textLimit } from './model'
 import type { Box, Camera, Item, Items, Kind, Point, Store } from './model'
 import { fill, ink } from './render'
-import { fitText, font, textLayout } from './labels'
+import { fitSummary, fitText, font, textLayout } from './labels'
 
 export function useItems(store:Store) {
   const [items,setItems] = useState<Items>(() => new Map())
   useLayoutEffect(() => {
     const map:Items = new Map()
+    const framedText = new Set<string>()
+    // Unrelated edits reuse the same body object, so they need no rewrap.
+    let heights = new WeakMap<Item,number>()
+    function publish() {
+      const view = new Map(map)
+      for (const id of framedText) fitSummary(view,map.get(id)!,heights)
+      setItems(view)
+    }
     const refresh = (id:string) => {
+      framedText.delete(id)
       const value = store.get(id)
       if (!(value instanceof Y.Map)) { map.delete(id); return }
       const item = {...value.toJSON(),id} as Item
+      if (item.type==='text' && item.frameId) framedText.add(id)
       // Older click-created labels used a fixed 248x56 box. Fit those in the
       // view without writing into a shared document merely by opening it.
       if (item.type==='text' && (item.autoWidth || (item.autoWidth===undefined && item.stackOrder!==undefined &&
@@ -24,7 +34,12 @@ export function useItems(store:Store) {
       map.set(id,item)
     }
     store.forEach((_,id) => refresh(id))
-    setItems(new Map(map))
+    publish()
+    const fontsReady = () => {
+      heights = new WeakMap()
+      if (framedText.size) publish()
+    }
+    document.fonts.addEventListener('loadingdone',fontsReady)
     const changed = (events:Y.YEvent<Y.AbstractType<any>>[]) => {
       const ids = new Set<string>()
       for (const e of events) {
@@ -32,10 +47,13 @@ export function useItems(store:Store) {
         else if (typeof e.path[0] === 'string') ids.add(e.path[0])
       }
       ids.forEach(refresh)
-      setItems(new Map(map))
+      publish()
     }
     store.observeDeep(changed)
-    return () => store.unobserveDeep(changed)
+    return () => {
+      store.unobserveDeep(changed)
+      document.fonts.removeEventListener('loadingdone',fontsReady)
+    }
   },[store])
   return items
 }

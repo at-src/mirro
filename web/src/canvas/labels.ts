@@ -1,4 +1,4 @@
-import type { Box, Item, Point } from './model'
+import type { Box, Item, Items, Point } from './model'
 
 export const defaultStickySize:[number,number] = [184,168]
 export const font = '"Inter Variable", Inter, Arial, sans-serif'
@@ -113,6 +113,28 @@ export function fitText(r:Item) {
   }
   const count = wrap(r,size,Math.max(1,w-4),Infinity).lines.length
   return {w,h:Math.ceil(count*size*1.3)+4}
+}
+
+// The worker cannot measure the browser font. Its summary uses a 600-wide
+// frame, a 24px side inset and a 62px title clearance (api/plans.py).
+// Refine only that layout in the view. Writing a size back on open would
+// turn an untouched AI result into a human edit during shared undo.
+export function fitSummary(items:Items, body:Item, heights:WeakMap<Item,number>) {
+  const frame=body.frameId && items.get(body.frameId)
+  if (!frame || frame.type!=='frame' || frame.text!=='Board summary' ||
+      frame.w!==600 || body.w!==552 || Math.abs(body.x-frame.x-24)>.01 ||
+      Math.abs(body.y-frame.y-62)>.01) return
+  // Leave manually resized frames alone. Editing the text can change its
+  // stored height, while the original frame still has the worker estimate.
+  let h=heights.get(body)
+  if (h===undefined) {
+    h=fitText(body).h
+    heights.set(body,h)
+  }
+  const estimatedHeight=frame.h-88
+  if (estimatedHeight!==body.h && (body.h!==h || (estimatedHeight-30)%26!==0)) return
+  items.set(body.id,{...body,h})
+  items.set(frame.id,{...frame,h:62+h+24})
 }
 
 // Keep a manually chosen wrap width, but ignore the unused part when

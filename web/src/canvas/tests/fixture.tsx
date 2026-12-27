@@ -18,6 +18,12 @@ function render(comments:Record<string,number>) {
 }
 Object.assign(window,{
   showComments:render,
+  summary:(text:string,lines:number) => doc.transact(()=>{
+    const h=30+26*lines
+    const frame=makeItem('frame',200,90,{w:600,h:h+88,text:'Board summary'})
+    insert(store,frame)
+    insert(store,makeItem('text',224,152,{w:552,h,text,frameId:frame.id,fontSize:17}))
+  },'remote'),
   oldLabels:() => doc.transact(()=>{
     insert(store,makeItem('text',440,240,{text:'Hi',stackOrder:1}))
     insert(store,makeItem('text',440,340,{text:'Hi',stackOrder:2,w:300,autoWidth:false}))

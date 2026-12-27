@@ -163,6 +163,41 @@ try {
     },png.toString('base64'))
   }
   const action = name=>page.getByRole('button',{name,exact:true}).click()
+  for (const [text,estimated] of [
+    ['Plan\n\nAction items\n• Review',4],
+    ['The board contains a mix of pain points, decisions, and assigned tasks. Recurring themes include onboarding friction, database performance, and CI reliability. The team chose PostgreSQL.\n\nAction items\n• Simplify onboarding\n• Add indexes\n• Fix flaky tests\n• Sam will implement authentication by Friday\n• Rahul will deploy the backend by Monday',12],
+    ['W'.repeat(192)+'\n\nAction items\n• Keep the final line visible',7],
+  ]) {
+    await page.reload()
+    await page.locator('.mc-root').waitFor()
+    await page.evaluate(async ([s,n])=>{
+      await document.fonts.load('500 17px "Inter Variable"')
+      window.summary(s,n)
+    },[text,estimated])
+    const saved=await board()
+    await page.mouse.click(302,215)
+    const frame=await page.locator('.mc-outline').boundingBox()
+    const clip={x:frame.x+12,y:frame.y+50,width:frame.width-24,height:frame.height-50}
+    const glyphs=await glyphBox(clip)
+    const gap=clip.height-glyphs[3]
+    console.log('Summary bottom gap',gap,'px')
+    assert.ok(gap>=24 && gap<=36,'Expected a small margin under the last action item')
+    const {lines,height}=await page.evaluate(async ()=>{
+      const {fitText,textLayout}=await import('/src/canvas/labels.ts')
+      const body=window.board()[1]
+      const {h}=fitText(body)
+      return {lines:textLayout({...body,h}).lines,height:h}
+    })
+    assert.equal(lines.at(-1),text.split('\n').at(-1))
+    assert.equal(frame.height,height+62+24)
+    await action('Zoom out')
+    assert.deepEqual(await board(),saved,'Measuring a summary must not mutate AI undo history')
+    const handle=await page.locator('.mc-handle').nth(2).boundingBox()
+    const before=await page.locator('.mc-outline').boundingBox()
+    await drag(handle.x+5,handle.y+5,handle.x+65,handle.y+45)
+    const resized=await page.locator('.mc-outline').boundingBox()
+    assert.ok(Math.abs(resized.height-before.height-40)<1,'Manual frame resizing is respected')
+  }
   const font = page.getByRole('combobox',{name:'Font size'})
   async function compare(kind) {
     const clip = await page.locator('.mc-outline').boundingBox()
