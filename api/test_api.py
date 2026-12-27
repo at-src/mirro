@@ -82,6 +82,53 @@ def test_accounts(client):
     assert client.delete(base, headers=owner).is_success
 
 
+def test_share_reuse_concurrency_and_revocation(client, monkeypatch):
+    session = client.post("/api/eval/session").json()
+    owner = token(session["owner_token"])
+    path = "/api/boards/" + session["board_id"] + "/shares"
+
+    def create(role):
+        res = client.post(path, headers=owner, json={"role": role})
+        assert res.status_code == 200
+        return res.json()
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        copies = list(pool.map(create, ["editor"] * 10))
+    first = copies[0]
+    assert all(c == first for c in copies)
+    commenter = create("commenter")
+    viewer = create("viewer")
+    assert len({first["token"], commenter["token"], viewer["token"]}) == 3
+    listed = client.get(path, headers=owner).json()["shares"]
+    assert len(listed) == 3
+    assert all(s["reusable"] and "token" not in s and "token_hash" not in s for s in listed)
+    for role in ("editor", "commenter", "viewer"):
+        h = token(session[role + "_token"])
+        assert client.get(path, headers=h).status_code == 403
+        assert client.post(path, headers=h, json={"role": role}).status_code == 403
+        assert client.delete(path + "/" + first["id"], headers=h).status_code == 403
+
+    assert client.delete(path + "/" + first["id"], headers=owner).is_success
+    stale = {"role": "editor", "existing_id": first["id"]}
+    assert client.post(path, headers=owner, json=stale).status_code == 409
+    assert len(client.get(path, headers=owner).json()["shares"]) == 2
+    assert create("editor")["token"] != first["token"]
+    assert client.post("/api/join", headers=owner, json=first).status_code == 404
+    assert create("viewer") == viewer
+
+    # Simulate an earlier random link that cannot be recovered from its hash.
+    original = accounts.invite_token
+    monkeypatch.setattr(accounts, "invite_token", lambda *args: "earlier-test-token")
+    old = create("viewer")
+    monkeypatch.setattr(accounts, "invite_token", original)
+    listed = client.get(path, headers=owner).json()["shares"]
+    assert [s["id"] for s in listed if not s["reusable"]] == [old["id"]]
+    assert create("viewer") == viewer
+    assert client.post("/api/join", headers=owner, json=old).is_success
+    assert client.delete(path + "/" + old["id"], headers=owner).is_success
+    assert client.post("/api/join", headers=owner, json=old).status_code == 404
+
+
 def test_mentions_and_replies(client, monkeypatch):
     async def only_note(board_id, path):
         assert path == "objects/note"

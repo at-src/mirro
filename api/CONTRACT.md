@@ -18,8 +18,8 @@ All URLs below use /api prefix. JSON incl errors {detail:string}. Bearer token f
 Remaining paths relative to /api/boards/{id}. Also see ../CONTRACT.md
 - GET /members -> {members:[{id,name,role}]} (id=user ID)
 - PATCH /members/{user_id} {role:editor/commenter/viewer} or DELETE /members/{user_id} owner -> {ok:true}
-- POST /shares {role:editor/commenter/viewer} owner -> {token,id} (use token in frontend link)
-- GET /shares -> {shares:[{id,role,created_at}]} or DELETE /shares/{id} owner -> {ok:true}
+- POST /shares {role:editor/commenter/viewer,existing_id?:string} owner -> {token,id,created_at}. Returns the same active reusable link for the board and role. Supplying existing_id copies only that link and returns 409 if unavailable.
+- GET /shares -> {shares:[{id,role,created_at,reusable}]} or DELETE /shares/{id} owner -> {ok:true}. Earlier links with reusable=false can still be redeemed or revoked.
 - GET /comments -> {comments:[Comment]}. Comment={id,user_id,name,text,object_id,parent_id|null,created_at,ai:boolean}. Poll for live updates.
 - POST /comments {object_id,text,parent_id?:string,mentions?:string[] user ids} -> Comment. Also recognizes @Display Name.
 - POST /jobs {kind:'diagram'|'cluster'|'summary'|'critique',prompt?:string,object_ids?:string[],x?:number,y?:number} -> Job. x,y top-left of generated content world coords. object_ids selected IDs required for cluster. GET /jobs/{job_id} -> Job={id,kind,status:'queued'|'processing'|'generating'|'applying'|'completed'|'failed',progress:0..100,error:string|null,result:null|{operation_id?:string,summary?:string,comment_ids?:string[]}}. Poll every ~1s.

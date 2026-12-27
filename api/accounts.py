@@ -1,7 +1,7 @@
 """Accounts, workspace roles, board access and evaluation users."""
 import hashlib
+import hmac
 import os
-import secrets
 from typing import Annotated, Literal
 
 import sqlalchemy as sa
@@ -47,6 +47,11 @@ class Role(BaseModel):
 
 class Invite(Role):
     email: Email
+
+
+class ShareRequest(Role):
+    # Copying a known link must not recreate it after another tab revokes it.
+    existing_id: str | None = Field(default=None, max_length=128)
 
 
 class Join(BaseModel):
@@ -307,30 +312,65 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def invite_token(board_id, role, share_id):
+    # Separate signing context from login tokens. A new random row ID
+    # gives a fresh capability after revocation. Store only its hash.
+    message = f"mirro:board-invite:v1:{board_id}:{role}:{share_id}".encode()
+    return hmac.new(os.environ["JWT_SECRET"].encode(), message, hashlib.sha256).hexdigest()
+
+
+def reusable_token(row):
+    token = invite_token(row.board_id, row.role, row.id)
+    # Older random links remain redeemable but cannot be reconstructed.
+    return token if hmac.compare_digest(row.token_hash, digest(token)) else None
+
+
+async def lock_shares(conn, board_id, user_id):
+    await authorize(board_id, user_id, OWNER, transaction=conn)
+    # FOR NO KEY UPDATE serializes creation/revocation across API replicas
+    # without blocking the KEY SHARE locks taken by joins.
+    await conn.execute(sa.select(boards.c.id).where(boards.c.id == board_id).with_for_update(key_share=True))
+
+
 @router.post("/api/boards/{board_id}/shares")
-async def share(board_id: str, body: Role, user_id: UserID):
-    token = secrets.token_urlsafe(32)
+async def share(board_id: str, body: ShareRequest, user_id: UserID):
     async with engine.begin() as conn:
-        await authorize(board_id, user_id, OWNER, transaction=conn)
-        share_id = await conn.scalar(shares.insert().values(
-            board_id=board_id, token_hash=digest(token), role=body.role
-        ).returning(shares.c.id))
-    return {"token": token, "id": share_id}
+        await lock_shares(conn, board_id, user_id)
+        rows = await conn.execute(sa.select(shares).where(
+            shares.c.board_id == board_id, shares.c.role == body.role,
+        ).order_by(shares.c.created_at.desc()))
+        for row in rows:
+            if body.existing_id is not None and row.id != body.existing_id:
+                continue
+            if token := reusable_token(row):
+                return {"token": token, "id": row.id, "created_at": row.created_at}
+        if body.existing_id is not None:
+            raise HTTPException(409, "This link is no longer available. Check the current links.")
+        share_id = uuid()
+        token = invite_token(board_id, body.role, share_id)
+        created = await conn.scalar(shares.insert().values(
+            id=share_id, board_id=board_id, token_hash=digest(token), role=body.role
+        ).returning(shares.c.created_at))
+    return {"token": token, "id": share_id, "created_at": created}
 
 
 @router.get("/api/boards/{board_id}/shares")
 async def list_shares(board_id: str, user_id: UserID):
     await authorize(board_id, user_id, OWNER)
     async with engine.connect() as conn:
-        rows = (await conn.execute(sa.select(shares.c.id, shares.c.role, shares.c.created_at)
-                                   .where(shares.c.board_id == board_id))).mappings().all()
-    return {"shares": rows}
+        rows = await conn.execute(sa.select(shares).where(
+            shares.c.board_id == board_id
+        ).order_by(shares.c.created_at.desc()))
+    return {"shares": [
+        {"id": row.id, "role": row.role, "created_at": row.created_at, "reusable": bool(reusable_token(row))}
+        for row in rows
+    ]}
 
 
 @router.delete("/api/boards/{board_id}/shares/{share_id}")
 async def revoke(board_id: str, share_id: str, user_id: UserID):
     async with engine.begin() as conn:
-        await authorize(board_id, user_id, OWNER, transaction=conn)
+        await lock_shares(conn, board_id, user_id)
         await conn.execute(shares.delete().where(shares.c.board_id == board_id, shares.c.id == share_id))
     return {"ok": True}
 

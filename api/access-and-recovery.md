@@ -14,6 +14,7 @@ With Redis configured, login and registration share a fixed minute window of 12 
 - Changing an existing workspace member's role updates only existing inherited grants. It preserves explicit board overrides and does not restore a board membership removed by an owner.
 - Removing a workspace member removes inherited grants. A separate board grant is independent. Reinviting the removed user is a new grant to current boards.
 - A share link can grant or increase access. It never demotes an owner or editor. Revoking a link stops future redemptions. To remove an existing member, remove their board membership and revoke applicable links.
+- Owners can copy the same active invitation for each role. Creation and revocation take a PostgreSQL board lock so concurrent requests reuse a single link. The API derives the invitation with HMAC over a dedicated context, board ID, role and random share ID. PostgreSQL stores only the token hash. Revoking and recreating generates a new ID. Older random links and links issued before a signing key change remain valid by hash until revoked. Their original URLs cannot be copied again from the dialog.
 
 SQL mutations such as posting a comment check the current role inside the transaction. A key-share lock on the board and shared lock on membership keep the grant stable until commit, while allowing concurrent comments. The object anchor is checked through a single-object lookup before the transaction opens. The API does not keep a Postgres transaction open while waiting for a remote HTTP response.
 
