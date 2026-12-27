@@ -197,7 +197,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,onl
     let order = base.reduce((max,r)=>Math.max(max,r.stackOrder ?? 0),0)
     commit(()=>list.forEach(r=>insert(store,{...r,stackOrder:++order})))
     select(list.map(r=>r.id))
-    if (!repeat) setTool('select')
+    if (!repeat) activate('select')
   }
   function fit(list=base) {
     if (!list.length) { setCam({x:92,y:100,zoom:1}); return }
@@ -233,7 +233,9 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,onl
   function activate(t:Tool) {
     if (!allowed(t)) return
     setSnap(undefined)
-    if (t==='select') setLocked(false)
+    // The lock can be armed before choosing a tool, but never transfers
+    // from one drawing tool to another.
+    if (t==='select' || t==='pan' || t==='comment' || (tool!=='select' && tool!==t)) setLocked(false)
     setTool(t)
     if (t !== 'select') select([])
     if (t !== 'select' && t !== 'pan') showHint(false)
@@ -322,15 +324,23 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,onl
       startPan(pos)
       return
     }
+    // Clicking away from a text editor should only finish the edit.
+    if (editing && locked) {
+      activate('select')
+      const target=objectAt(p)
+      select(target ? [target.id] : [])
+      return
+    }
     const index = handleAt(p)
     if (index>=0 && single) {
+      if (locked) activate('select')
       setHover(resizeCursor(index))
       gesture.current = {mode:'resize',start:p,original:single,index}
       return
     }
     const r = objectAt(p)
     if (tool==='comment') {
-      if (r && canComment) { onComment(r.id); select([r.id]); setTool('select') }
+      if (r && canComment) { onComment(r.id); select([r.id]); activate('select') }
       return
     }
     if (tool!=='select' && canEdit) {
@@ -455,6 +465,16 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,onl
       select([...new Set([...g.keep,...base.filter(r=>overlaps(b,bounds(r,items))).map(r=>r.id)])])
     }
     if (!canEdit) return
+    // Wait until release to distinguish a click from a connector drag.
+    // Empty space inside a frame remains available for repeat placement.
+    if (g.mode==='insert' && locked && dist(g.start,p)*z<=3) {
+      const target=objectAt(g.start)
+      if (target && !(target.type==='frame' && contains(target,g.start,-6/z))) {
+        activate('select')
+        select([target.id])
+        return
+      }
+    }
     const changes = draft(g,p,true)
     if (g.mode==='insert') {
       add(changes,locked)
@@ -596,7 +616,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,onl
       const nearHandle = single?.id===id && canEdit && !editing && handles(single,view).some(q=>dist(screen(q,cam),p)<16)
       return <button className="mc-pin" data-near-handle={nearHandle || undefined} key={id} title="Open comments"
         aria-label={'Open comments ('+count+')'} style={{left:p.x-2,top:p.y-28}}
-        onClick={()=>{select([id]);onComment(id)}}>{count>99?'99+':count}</button>
+        onClick={()=>{activate('select');select([id]);onComment(id)}}>{count>99?'99+':count}</button>
     })}
     {single && canEdit && !editing && handles(single,view).map((p,i)=>{
       const {x,y} = screen(p,cam)
@@ -615,8 +635,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,onl
           <Icon size={20} strokeWidth={1.85} fill={tool===id && id==='select' ? accent : 'none'}/>
         </button>)}
       {canEdit && <button type="button" aria-label="Keep drawing tool active" aria-pressed={locked}
-        data-tip={locked ? 'Unlock · Select after drawing' : 'Lock · Keep drawing with this tool'}
-        onClick={()=>setLocked(value=>!value)}>
+        data-tip={locked ? 'Stop repeating · Esc' : 'Repeat drawing on empty space'}
+        onClick={()=>locked ? activate('select') : setLocked(true)}>
         {locked ? <Lock size={17}/> : <LockOpen size={17}/>}
       </button>}
     </div>
