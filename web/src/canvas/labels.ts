@@ -47,7 +47,9 @@ function wrap(r: Item, size:number, w:number, n:number) {
   const overflow = lines.length > n
   if (overflow) {
     lines.length = n
-    lines[n-1] = Array.from(lines[n-1]).slice(0,-1).join('') + '…'
+    const last = Array.from(lines[n-1].trimEnd())
+    while (last.length && measure.measureText(last.join('')+'…').width > w) last.pop()
+    lines[n-1] = last.join('') + '…'
   }
   return {lines,overflow}
 }
@@ -56,14 +58,22 @@ function wrap(r: Item, size:number, w:number, n:number) {
 const labels = new WeakMap<Item, ReturnType<typeof layout>>()
 function layout(r:Item) {
   const text = r.type === 'text', frame = r.type === 'frame'
-  const inset = text ? 2 : frame ? 1 : 12 + (r.type === 'ellipse' ? r.w * .14 : 0)
+  // A centered rectangle scaled by 1/sqrt(2) on each axis has its corners
+  // on the ellipse. Inset first to allow for the stroke and glyph overhang.
+  const ellipse = r.type === 'ellipse'
+  const padding = Math.min(8,Math.min(r.w,r.h)*.08)
+  const inset = text ? 2 : frame ? 1 : ellipse ? (r.w-(r.w-2*padding)*Math.SQRT1_2)/2 : 12
   const width = Math.max(1, r.w - inset * 2)
+  const height = ellipse ? Math.max(1,(r.h-2*padding)*Math.SQRT1_2) : r.h
   const atSize = (size:number) => {
     const step = size * 1.3
-    const limit = frame || r.type === 'connector' ? 1 : Math.max(1, Math.floor(r.h / step))
+    const limit = frame || r.type === 'connector' ? 1 : Math.max(1, Math.floor(height / step))
     return {size,step,...wrap(r,size,width,limit)}
   }
-  let result = atSize(preferredSize(r))
+  // If even one line cannot fit, constrain its display only. The user's
+  // font setting remains intact when the ellipse grows again.
+  const requested = preferredSize(r)
+  let result = atSize(ellipse ? Math.min(requested,Math.max(1,Math.floor(Math.min(width,height/1.3)))) : requested)
   if (r.type === 'sticky' && !r.fontSize && result.overflow && result.size > 12) {
     // Only measure extra sizes when a longer note would be cut off.
     let low = 12, high = result.size - 1

@@ -14,7 +14,7 @@ import {
   makeItem, ordered, overlaps, sizes, template, type Box, type Camera, type Item, type Items, type Kind, type Point,
 } from './model'
 import { accent, exportBoard, fill, handles, render, type Format } from './render'
-import { fitText, textCenter, textLayout } from './labels'
+import { fitText, preferredSize, textCenter, textLayout } from './labels'
 import { PeerCursors, TextEdit, useHistory, useItems } from './shared'
 import './canvas.css'
 
@@ -273,8 +273,18 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     }
   }
   function handleAt(p:Point) {
-    return canEdit && single ? handles(single,view).findIndex(c=>dist(c,p)*z<=9) : -1
+    if (!canEdit || !single || editing) return -1
+    // Use the closest corner at low zoom. Keep the center of a small
+    // label available for moving it even when the corner targets overlap.
+    let best=-1, distance=13
+    if (single.type!=='connector') distance=Math.min(distance,Math.hypot(single.w,single.h)*z*.4)
+    for (const [index,corner] of handles(single,view).entries()) {
+      const d=dist(corner,p)*z
+      if (d<=distance) { best=index; distance=d }
+    }
+    return best
   }
+  const resizeCursor=(index:number)=>index%2 ? 'nesw-resize' : 'nwse-resize'
   function down(e:Pointer<HTMLDivElement>) {
     if (e.button>1) return
     if (e.button===1) e.preventDefault()
@@ -296,6 +306,12 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       gesture.current = {mode:'pan',camera:cam,start:pos}
       return
     }
+    const index = handleAt(p)
+    if (index>=0 && single) {
+      setHover(resizeCursor(index))
+      gesture.current = {mode:'resize',start:p,original:single,index}
+      return
+    }
     const r = objectAt(p)
     if (tool==='comment') {
       if (r && canComment) { onComment(r.id); select([r.id]); setTool('select') }
@@ -306,11 +322,6 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       setSnap(from?.id)
       const item = makeItem(tool,p.x,p.y,from?{from:from.id,fromAngle:attachmentAngle(from,p)}:{})
       gesture.current = {mode:'insert',start:p,item}
-      return
-    }
-    const index = handleAt(p)
-    if (index>=0 && single) {
-      gesture.current = {mode:'resize',start:p,original:single,index}
       return
     }
     if (!r) {
@@ -341,9 +352,12 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
           if (g.index===0) return [{...r,x:p.x,y:p.y,w:b.x-p.x,h:b.y-p.y,from:target?.id,fromAngle:angle}]
           return [{...r,x:a.x,y:a.y,w:p.x-a.x,h:p.y-a.y,to:target?.id,toAngle:angle}]
         }
-        const anchor = handles(r,items)[(g.index+2)%4]
-        const shape = box(anchor,p)
-        return [{...r,...shape,w:Math.max(32,shape.w),h:Math.max(28,shape.h)}]
+        // Preserve the grab offset and keep the opposite corner fixed.
+        const left=g.index===0 || g.index===3, top=g.index<2
+        const w=Math.max(Math.min(32,r.w),r.w+(left?-d.x:d.x))
+        let h=Math.max(Math.min(28,r.h),r.h+(top?-d.y:d.y))
+        if (r.type==='text') h=Math.max(h,fitText({...r,w,autoWidth:false}).h)
+        return [{...r,w,h,x:left?r.x+(r.w-w):r.x,y:top?r.y+(r.h-h):r.y}]
       }
       case 'insert': {
         const r = g.item
@@ -377,12 +391,18 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId,pos)
     const g = gesture.current
     if (!g) {
+      const idx = handleAt(p)
+      if (idx>=0) {
+        setSnap(undefined)
+        setHover(resizeCursor(idx))
+        return
+      }
       if (tool==='connector') {
+        setHover('')
         setSnap(connectorTarget(base,p,z)?.id)
         return
       }
-      const idx = handleAt(p)
-      setHover(idx>=0 ? (idx%2?'nesw-resize':'nwse-resize') : objectAt(p) ? 'move' : '')
+      setHover(objectAt(p) ? 'move' : '')
     } else if (g.mode==='pan') {
       const d = delta(pos,g.start)
       setCam({...g.camera,x:g.camera.x+d.x,y:g.camera.y+d.y})
@@ -422,7 +442,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     } else if (g.mode==='resize' && dist(g.start,p)*z>1) {
       const {id,x,y,w,h,from,to,fromAngle,toAngle,type} = changes[0]
       const patch = type==='connector' ? {x,y,w,h,from,to,fromAngle,toAngle} : type==='text'
-        ? {x,y,w,h:fitText({...changes[0],autoWidth:false}).h,autoWidth:false} : {x,y,w,h}
+        ? {x,y,w,h,autoWidth:false} : {x,y,w,h}
       commit(()=>change(id,patch,g.original))
     }
   }
@@ -476,7 +496,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     }))
   }
   const pitch = 24*z*Math.pow(2,Math.ceil(Math.log2(13/(24*z))))
-  const cursor = tool==='pan'||space ? 'grab' : tool==='text' ? 'text' : tool!=='select' ? 'crosshair' : hover || 'default'
+  const cursor = tool==='pan'||space ? 'grab' : single && hover.endsWith('-resize') ? hover
+    : tool==='text' ? 'text' : tool!=='select' ? 'crosshair' : hover || 'default'
   const screenBox = (r:Box)=>({left:cam.x+z*r.x,top:cam.y+z*r.y,width:z*r.w,height:z*r.h})
   const wire = ghosts.length===1 && ghosts[0].type==='connector' && gesture.current?.mode!=='move'
     ? ghosts[0] : undefined
@@ -529,8 +550,9 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       const r = view.get(id)
       if (!r || count<1) return null
       const p = screen(commentAnchor(r,view),cam)
+      const clearHandle = single?.id===id && canEdit && handles(single,view).some(q=>dist(screen(q,cam),p)<16)
       return <button className="mc-pin" key={id} title="Open comments"
-        aria-label={'Open comments ('+count+')'} style={{left:p.x-2,top:p.y-28}}
+        aria-label={'Open comments ('+count+')'} style={{left:p.x+(clearHandle?14:-2),top:p.y-28}}
         onClick={()=>{select([id]);onComment(id)}}>{count>99?'99+':count}</button>
     })}
     <PeerCursors awareness={awareness} cam={cam}/>
@@ -558,7 +580,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
         <i/>
         {single && single.type!=='connector' && <>
           <button title="Edit text (Enter)" aria-label="Edit text" onClick={()=>beginEdit(single)}><Pencil size={16}/></button>
-          <select value={single.type==='sticky' && !single.fontSize ? 'auto' : textLayout(single).size}
+          <select value={single.type==='sticky' && !single.fontSize ? 'auto' : preferredSize(single)}
             aria-label="Font size" onChange={e=>style(selected,{fontSize:e.target.value==='auto' ? undefined : Number(e.target.value)})}>
             {single.type==='sticky' && <option value="auto">Auto{!single.fontSize && ' ('+textLayout(single).size+')'}</option>}
             {[12,14,17,20,24,32,40,56].map(n=><option key={n}>{n}</option>)}

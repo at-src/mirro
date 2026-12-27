@@ -80,7 +80,7 @@ export function TextEdit({store,item,cam,finish,exitDrawing,undo,redo}:{
   const text = obj?.get('text')
   useLayoutEffect(() => {
     const field = ref.current!
-    field.focus()
+    field.focus({preventScroll:true})
     field.select()
     if (!(text instanceof Y.Text)) return
     const update = (e:Y.YTextEvent) => {
@@ -106,11 +106,13 @@ export function TextEdit({store,item,cam,finish,exitDrawing,undo,redo}:{
   },[text])
   const {x,y,zoom} = cam
   const frame = item.type === 'frame'
-  const {left,inset,width,step,top,size} = textLayout(item)
+  const {left,inset,width,step,top,size,lines} = textLayout(item)
+  const height = frame ? Math.ceil(step) : item.type==='ellipse'
+    ? Math.ceil(lines.length*step) : Math.max(Math.ceil(step),item.h-top)
   return <textarea ref={ref} className="mc-editor" aria-label="Edit text" defaultValue={item.text} maxLength={textLimit}
     style={{
       left:x+(item.x+inset)*zoom, top:y+(item.y+top)*zoom,
-      width,height:frame ? Math.ceil(step) : Math.max(Math.ceil(step),item.h-top),
+      width,height,
       transform:'scale('+zoom+')', textAlign:left?'left':'center',
       fontFamily:font,fontSize:size,lineHeight:step+'px',
       color:item.type==='text'?fill(item):ink,

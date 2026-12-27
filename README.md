@@ -111,6 +111,7 @@ cd web
 node tests/live.mjs
 node tests/product.mjs
 node tests/connectors.mjs
+node tests/resize.mjs
 node src/canvas/tests/run.mjs
 node tests/benchmark.mjs
 ```
@@ -119,6 +120,7 @@ node tests/benchmark.mjs
 - live.mjs uses six Chrome contexts with distinct users. Set SIX_BROWSERS=1 for six browser processes or REPLICAS=2 against the development server to alternate between ports 4000 and 4001. It tests API edits, role restrictions, offline merge and restore.
 - product.mjs defaults to the production preview on port 4173. It checks workspace controls, edits on a new blank board before socket sync, board sharing, mentions, replies and offline reloads.
 - connectors.mjs checks snapping and reattachment on a disposable evaluation board. Two browser sessions verify movement, resize, undo, redo and reload.
+- resize.mjs uses a fresh evaluation board to drag every corner of five object types at 28%, 50%, 100% and 200% zoom. It also checks cursor directions, ellipse text bounds and canvas alignment after offscreen editing.
 - ui-audit.mjs exercises role changes with an unsynced draft, board title reversion, recorder failure and narrow viewports. Set BASE_URL for this test. The default targets the lab gateway.
 - The two browser flows default to installed Chrome. Set BASE_URL to the intended test origin. The isolated canvas and benchmark scripts use Playwright Chromium or CHROME_PATH.
 - [Local verification record](docs/checks.md) distinguishes local tests, simulated providers and outstanding public checks.

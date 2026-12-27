@@ -1,0 +1,125 @@
+// Real pointer gestures on a fresh evaluation board. No object API writes.
+import { chromium, expect } from "@playwright/test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const base = process.env.BASE_URL || "http://127.0.0.1:4173";
+const browser = await chromium.launch({channel: process.env.BROWSER_CHANNEL || "chrome"});
+try {
+  const scale=1.25;
+  const page = await browser.newPage({viewport:{width:1240,height:820}, deviceScaleFactor:scale});
+  const res = await page.request.post(base+"/api/eval/session");
+  assert.equal(res.status(),200);
+  const {owner_token,board_id} = await res.json();
+  await page.addInitScript(t=>sessionStorage.setItem("token",t),owner_token);
+  await page.goto(base+"/board/"+board_id);
+  await expect(page.locator(".status")).toHaveAttribute("title","Connected",{timeout:20000});
+  const client=await page.context().newCDPSession(page);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const edit=page.locator(".mc-editor");
+  const outline=page.locator(".mc-outline");
+  const surface=page.locator(".mc-input");
+  const paragraph=("Project requirements\n1. Implement authentication\n2. Optimize database queries\n"+
+    "3. Improve frontend performance\n4. Deploy production services\n\n"+
+    "This is a deliberately long sentence to verify text wrapping.\n").repeat(8);
+  async function drag(x,y,dx,dy) {
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+dx,y+dy,{steps:3});
+    await page.mouse.up();
+  }
+  async function clearSelection() {
+    await page.keyboard.press("Delete");
+    await expect(outline).toHaveCount(0);
+    await expect(page.locator(".mc-root")).toHaveAttribute("data-rendered-objects","0");
+  }
+  async function checkViewport() {
+    await expect.poll(()=>page.evaluate(()=>{
+      const root=document.querySelector(".mc-root");
+      const canvas=root.querySelector("canvas").getBoundingClientRect();
+      const header=document.querySelector(".top").getBoundingClientRect();
+      return root.scrollTop===0 && root.scrollLeft===0 && Math.abs(canvas.top-header.bottom)<1 &&
+        Math.abs(canvas.bottom-innerHeight)<1 && Math.abs(canvas.right-innerWidth)<1;
+    })).toBe(true);
+  }
+  for (const zoom of [.28,.5,1,2]) {
+    await button("Reset zoom").click();
+    if (zoom!==1) await client.send("Input.dispatchMouseEvent",{
+      type:"mouseWheel",x:600,y:410,modifiers:2,deltaX:0,deltaY:-Math.log(zoom)*scale/.009,
+    });
+    await expect(button("Reset zoom")).toHaveText(Math.round(zoom*100)+"%");
+    await checkViewport();
+    // Moving the caret offscreen used to scroll the entire drawing surface.
+    await button("Ellipse").click();
+    await drag(410,630,360,280);
+    await page.keyboard.press("Enter");
+    await edit.fill(paragraph);
+    await edit.press("Control+End");
+    await page.setViewportSize({width:1180,height:777});
+    await checkViewport();
+    await edit.press("Enter");
+    await page.setViewportSize({width:1240,height:820});
+    await checkViewport();
+    const corner=await page.locator(".mc-handle").nth(1).boundingBox();
+    await drag(corner.x+5,corner.y+5,20,-20);
+    assert.ok(Math.abs((await outline.boundingBox()).width-380)<1,"Resize after offscreen edit");
+    await clearSelection();
+    for (const kind of ["Rectangle","Ellipse","Sticky note","Text","Frame"]) {
+      await button(kind).click();
+      await drag(410,265,360,240);
+      if (kind==="Text" || kind==="Sticky note") {
+        await edit.fill("One\nTwo\nThree\nFour");
+        await edit.press("Enter");
+      }
+      if (kind==="Ellipse") {
+        await page.keyboard.press("Enter");
+        await edit.fill(paragraph);
+        await edit.press("Control+End");
+        const inner=await edit.boundingBox();
+        assert.ok(Math.hypot(inner.width/360,inner.height/240)<1,"Editor inside ellipse");
+        await edit.press("Enter");
+        const download=page.waitForEvent("download");
+        await button("Board menu").click();
+        await button("Export SVG").click();
+        const svg=await readFile(await (await download).path(),"utf8");
+        assert.ok(svg.includes("…"),"Long ellipse preview is abbreviated");
+        // Check every line's outer corners against the ellipse equation.
+        assert.ok(await page.evaluate(src=>{
+          const svg=new DOMParser().parseFromString(src,"image/svg+xml");
+          const ctx=document.createElement("canvas").getContext("2d");
+          const [cx,cy,rx,ry]=svg.querySelector("path").getAttribute("d").match(/-?[\d.]+(?:e[+-]?\d+)?/gi).map(Number);
+          return [...svg.querySelectorAll("text")].every(row=>{
+            const size=Number(row.getAttribute("font-size"));
+            ctx.font='500 '+size+'px "Inter Variable",Inter,Arial,sans-serif';
+            const x=Math.abs(Number(row.getAttribute("x"))-(cx+rx))+ctx.measureText(row.textContent).width/2;
+            const y=Math.abs(Number(row.getAttribute("y"))-cy)+size*.65;
+            return Math.hypot(x/rx,y/ry)<=1;
+          });
+        },svg),"Every rendered line stays inside the ellipse");
+      }
+      for (const [index,sx,sy] of [[0,-1,-1],[1,1,-1],[2,1,1],[3,-1,1]]) {
+        const before=await outline.boundingBox();
+        const handle=await page.locator(".mc-handle").nth(index).boundingBox();
+        const x=handle.x+handle.width/2, y=handle.y+handle.height/2;
+        await page.mouse.move(x,y);
+        await expect(surface).toHaveCSS("cursor",sx===sy?"nwse-resize":"nesw-resize");
+        // Grab slightly inside the shape rather than requiring pixel precision.
+        await drag(x-8*sx,y-7*sy,24*sx,18*sy);
+        const after=await outline.boundingBox();
+        const near=(a,b)=>Math.abs(a-b)<1.1;
+        assert.ok(near(after.width,before.width+24) && near(after.height,before.height+18) &&
+          near(after.x,before.x+(sx<0?-24:0)) && near(after.y,before.y+(sy<0?-18:0)),
+          JSON.stringify({kind,zoom,index,before,after}));
+      }
+      if (kind==="Ellipse") {
+        await page.keyboard.press("Enter");
+        await expect(edit).toHaveValue(paragraph);
+        await edit.press("Enter");
+      }
+      await clearSelection();
+    }
+    console.log("PASS",Math.round(zoom*100)+"%", "20 corner drags, cursor directions, ellipse bounds, text preservation and canvas alignment");
+  }
+} finally {
+  await browser.close();
+}
