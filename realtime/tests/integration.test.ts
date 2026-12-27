@@ -241,8 +241,11 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   await request(a,"ai/undo",{operation_id:"no-delta"})
   await waitFor(()=>receipts.length===4 && reader.receipts.length===4)
   assert.equal((await request(a,"objects")).revision,prior)
-  assert.deepEqual(receipts.at(-1),{operation_id:"no-delta",version:1,kind:"cluster",edited:[id],linked:[]})
-  assert.deepEqual(reader.receipts.at(-1),receipts.at(-1))
+  const noDelta = {operation_id:"no-delta",version:1,kind:"cluster",edited:[id],linked:[]}
+  for (const events of [receipts, reader.receipts]) {
+    assert.deepEqual(events.filter((event:any) => event.operation_id==="no-delta"),[noDelta])
+  }
+  assert.deepEqual(new Set(reader.receipts),new Set(receipts))
   const counts = await db.query("SELECT count(*) AS n FROM rt_updates WHERE board_id=$1",[board])
   assert.ok(Number(counts.rows[0].n) < config.compactEvery)
   const fresh = await boot()
@@ -260,8 +263,15 @@ test("durable multi-replica sync, write denial, AI retries and generation fencin
   const redos=await Promise.all([fresh,b].map(host=>request(host,"ai/redo",{operation_id:"cycle",version:1})))
   assert.equal(redos.filter(r=>r.undo?.redo).length,1)
   await waitFor(()=>receipts.length===6 && reader.receipts.length===6)
-  assert.deepEqual(receipts.at(-1),{operation_id:"cycle",kind:"edit",version:2,redo:true,edited:[],linked:[]})
-  assert.deepEqual(reader.receipts.at(-1),receipts.at(-1))
+  // A local redo can beat a remote undo waiting on replica catch-up. The
+  // editor uses operation versions, so check both payloads and both docs.
+  const cycle = {operation_id:"cycle",kind:"edit",edited:[],linked:[]}
+  for (const events of [receipts, reader.receipts]) {
+    assert.deepEqual(new Set(events.slice(4)),new Set([
+      {...cycle,version:1}, {...cycle,version:2,redo:true}
+    ]))
+  }
+  await waitFor(()=>objects(doc).has("again") && objects(reader.doc).has("again"))
   const staleUndo = await fetch(a+"/internal/boards/"+board+"/ai/undo",{
     method:"POST",headers:{"X-Internal-Secret":secret},body:JSON.stringify({operation_id:"cycle",version:0})
   })
