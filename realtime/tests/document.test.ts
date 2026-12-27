@@ -6,6 +6,17 @@ import { load } from "../src/store.js"
 
 const sticky = { id:"abc",type:"sticky",x:1,y:2,w:180,h:160,text:"Draft" }
 
+test("text auto width survives browser sync and explicit widths disable it", () => {
+  const client = load(), server = load()
+  createObject(client, {...sticky, type:"text", autoWidth:true})
+  applyBrowserUpdate(server, Y.encodeStateAsUpdate(client))
+  const item = objects(server).get("abc")!
+  assert.equal(item.get("autoWidth"), true)
+  patchObject(server, "abc", {w:100})
+  assert.equal(item.get("autoWidth"), false)
+  assert.throws(()=>patchObject(server, "abc", {autoWidth:"false"}))
+})
+
 test("a delta on a 2,000-object board inspects only its changed object", () => {
   const client = load()
   client.transact(()=>{

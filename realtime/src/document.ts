@@ -20,6 +20,7 @@ const shape = z.object({
   text: plain(100_000).default(""),
   color: plain(64).optional(),
   fontSize: z.number().positive().max(512).optional(),
+  autoWidth: z.boolean().optional(),
   stackOrder: z.number().finite().optional(),
   frameId: identifier.nullable().optional(),
   from: identifier.nullable().optional(),
@@ -101,6 +102,8 @@ export function patchObject(doc: Y.Doc, id: string, input: unknown) {
   const item = find(doc, id)
   if (data.id && data.id !== id) throw new Fault(422, "Cannot change id")
   if (data.type && data.type !== item.get("type")) throw new Fault(422, "Cannot change type")
+  if (item.get("type") === "text" && data.w !== undefined && data.autoWidth === undefined)
+    data.autoWidth = false
   setFields(item, data)
   return { id }
 }
