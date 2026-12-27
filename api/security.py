@@ -38,7 +38,7 @@ async def require_internal(x_internal_secret: Annotated[str, Header()] = ""):
 
 async def limit_auth(request: Request, email: str):
     """Bound per-account password work across API replicas. Redis is optional during recovery."""
-    cache = request.app.state.auth_cache
+    cache = request.app.state.redis
     if cache is None:
         return
     now = int(time.time())

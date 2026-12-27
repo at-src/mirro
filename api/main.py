@@ -24,7 +24,7 @@ async def lifespan(app):
             bridge.client = bridge.make_client()
         stack.push_async_callback(bridge.client.aclose)
         stack.push_async_callback(facilitation.queue.aclose)
-        app.state.auth_cache = facilitation.queue if os.getenv("REDIS_URL") else None
+        app.state.redis = facilitation.queue if os.getenv("REDIS_URL") else None
         await initialize()
         yield
 

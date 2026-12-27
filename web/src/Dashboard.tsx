@@ -32,12 +32,20 @@ import {
   type User,
 } from "./core";
 
-export function Inbox() {
+export function Inbox({boardId, focus}:{
+  boardId?:string;
+  focus?:(objectId:string, commentId:string)=>void;
+}) {
   const [show, set] = useState(false);
+  const [opening, setOpening] = useState(false);
   const { data, error } = useData<{
+    unread_count: number;
     notifications: {
       id: string;
       board_id: string;
+      board_name: string;
+      comment_id: string;
+      created_at: string;
       object_id: string;
       kind: string;
       text: string;
@@ -45,39 +53,60 @@ export function Inbox() {
       read: boolean;
     }[];
   }>("/notifications", 5000);
+  const unread = data?.unread_count ?? 0;
   return (
     <>
       <button
         title="Notifications"
         aria-label="Notifications"
         className="bell"
-        onClick={() => set(true)}
+        aria-description={unread + " unread"}
+        onClick={() => { set(true); void refresh("/notifications"); }}
       >
         <Bell />
-        {data?.notifications.some((n) => !n.read) && <i />}
+        {unread > 0 && <i aria-hidden="true">{unread > 99 ? "99+" : unread}</i>}
       </button>
       {show && (
         <Modal title="Notifications" close={() => set(false)}>
           <ErrorBox error={error} />
-          {!data?.notifications.length && <p>No notifications yet.</p>}
+          {!data && !error && <p>Loading notifications…</p>}
+          {data && !data.notifications.length && <p>No notifications yet.</p>}
           {data?.notifications.map((n) => (
             <button
               key={n.id}
               className="inboxItem"
+              disabled={opening}
               onClick={async () => {
-                await api("/notifications/" + n.id + "/read", {}).catch(report);
-                const target =
-                  "/board/" + n.board_id + "?thread=" + n.object_id;
-                if (location.pathname + location.search === target)
-                  location.reload();
-                else location.assign(target);
+                setOpening(true);
+                try {
+                  await api("/notifications/" + n.id + "/read", {});
+                  set(false);
+                  if (focus && boardId===n.board_id) {
+                    const url=new URL(location.href);
+                    url.searchParams.set("thread",n.object_id);
+                    url.searchParams.set("comment",n.comment_id);
+                    history.replaceState(null,"",url);
+                    focus(n.object_id,n.comment_id);
+                  } else {
+                    const params=new URLSearchParams({thread:n.object_id,comment:n.comment_id});
+                    location.assign("/board/"+n.board_id+"?"+params);
+                  }
+                } catch (e) {
+                  report(e);
+                } finally {
+                  setOpening(false);
+                  void refresh("/notifications");
+                }
               }}
             >
               <b>
                 {n.read ? "" : "● "}
                 {n.name} {n.kind === "mention" ? "mentioned you" : "replied"}
               </b>
-              {n.text}
+              <div className="inboxPreview">{n.text}</div>
+              <small>{n.board_name} · <time dateTime={n.created_at}>
+                {new Date(n.created_at).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})}
+              </time></small>
             </button>
           ))}
         </Modal>

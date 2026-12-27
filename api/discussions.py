@@ -1,12 +1,18 @@
 """Object threads and durable mention/reply inboxes."""
+import asyncio
+import json
 import re
+from typing import Annotated
+from uuid import NAMESPACE_URL, uuid5
 
 import sqlalchemy as sa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
+from sqlalchemy.dialects.postgresql import insert
 
 from bridge import realtime, segment
-from db import comments, engine, members, notifications, users
+from db import boards, comments, engine, members, notifications, users, uuid
 from security import COMMENT, UserID, authorize
 
 router = APIRouter(prefix="/api")
@@ -16,7 +22,21 @@ class NewComment(BaseModel):
     object_id: str = Field(min_length=1, max_length=128)
     text: str = Field(min_length=1, max_length=5000, pattern=r"^[^\x00]+$")
     parent_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,128}$")
-    mentions: list[str] = Field(default_factory=list, max_length=100)
+    mentions: list[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")]] = Field(default_factory=list, max_length=100)
+
+
+async def announce(request: Request, board_id: str | None, recipients: list[str]):
+    """Best-effort invalidation after commit. Never publish private comment content."""
+    redis = request.app.state.redis
+    if redis is None:
+        return
+    topic = "mirro:realtime:v1:" + str(redis.connection_pool.connection_kwargs.get("db", 0))
+    event = json.dumps({"board": board_id, "discussion": True, "recipients": recipients})
+    try:
+        await asyncio.wait_for(redis.publish(topic, event), timeout=0.35)
+    except (RedisError, TimeoutError):
+        # The transaction already succeeded. Polling and reconnect recover missed hints.
+        pass
 
 
 thread = sa.select(comments, users.c.name).join(users)
@@ -33,7 +53,8 @@ async def list_comments(board_id: str, user_id: UserID):
 
 
 @router.post("/boards/{board_id}/comments")
-async def comment(board_id: str, body: NewComment, user_id: UserID):
+async def comment(board_id: str, body: NewComment, user_id: UserID, request: Request,
+                  idempotency_key: Annotated[str | None, Header(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")] = None):
     await authorize(board_id, user_id, COMMENT)
     if not body.text.strip():
         raise HTTPException(422, "Enter a message")
@@ -50,52 +71,84 @@ async def comment(board_id: str, body: NewComment, user_id: UserID):
             ))
             if not replies_to:
                 raise HTTPException(404, "Thread missing")
-        cid = await conn.scalar(comments.insert().values(
-            board_id=board_id, object_id=body.object_id, user_id=user_id,
+        cid = str(uuid5(NAMESPACE_URL, json.dumps(["mirro-comment", board_id, user_id, idempotency_key]))) if idempotency_key else uuid()
+        created = await conn.scalar(insert(comments).values(
+            id=cid, board_id=board_id, object_id=body.object_id, user_id=user_id,
             parent_id=body.parent_id, text=body.text.strip()
-        ).returning(comments.c.id))
+        ).on_conflict_do_nothing(index_elements=[comments.c.id]).returning(comments.c.id))
+        saved = (await conn.execute(thread.where(comments.c.id == cid))).mappings().one()
+        if not created:
+            if (saved.object_id, saved.text, saved.parent_id) != (body.object_id, body.text.strip(), body.parent_id):
+                raise HTTPException(409, "Comment key already used")
+            return saved
         recipients = set(body.mentions)
         if replies_to:
             recipients.add(replies_to)
         people_query = sa.select(users.c.id, users.c.name).join(members).where(
-            members.c.board_id == board_id, users.c.id != user_id
+            members.c.board_id == board_id
         )
         named = "@" in body.text
         if not named:
-            people_query = people_query.where(users.c.id.in_([segment(i) for i in recipients]))
-        people = await conn.execute(people_query) if named or recipients else []
+            people_query = people_query.where(users.c.id.in_(recipients))
+        people = (await conn.execute(people_query)).all() if named or recipients else []
+        # Resolve typed names longest first. A dropdown choice disambiguates
+        # identical display names, including when the sender picked themselves.
+        chosen = set(body.mentions)
+        names = {}
+        for person in people:
+            names.setdefault(person.name.casefold(), []).append(person.id)
+        if named and names:
+            alternatives = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+            for match in re.finditer(r"(?<!\w)@(" + alternatives + r")(?!\w)", body.text.casefold()):
+                candidates = names[match[1]]
+                if len(candidates) == 1:
+                    chosen.add(candidates[0])
         messages = []
         for person in people:
-            mentioned = person.id in body.mentions or named and re.search(
-                rf"(?<!\w)@{re.escape(person.name)}(?!\w)", body.text, re.I
-            )
+            if person.id == user_id:
+                continue
+            mentioned = person.id in chosen
             if mentioned or person.id == replies_to:
                 messages.append(dict(
                     user_id=person.id, comment_id=cid, kind="mention" if mentioned else "reply"
                 ))
         if messages:
             await conn.execute(notifications.insert(), messages)
-        return (await conn.execute(thread.where(comments.c.id == cid))).mappings().one()
+    await announce(request, board_id, [m["user_id"] for m in messages])
+    return saved
 
 
 @router.get("/notifications")
 async def inbox(user_id: UserID):
     # The membership join also hides messages after board access is revoked.
     query = (
-        sa.select(notifications, comments.c.board_id, comments.c.object_id, comments.c.text, users.c.name)
+        sa.select(notifications, comments.c.board_id, comments.c.object_id, comments.c.text, users.c.name,
+                  boards.c.name.label("board_name"),
+                  sa.func.count().filter(notifications.c.read.is_(False)).over().label("unread_count"))
         .select_from(notifications).join(comments).join(users, users.c.id == comments.c.user_id)
+        .join(boards, boards.c.id == comments.c.board_id)
         .join(members, members.c.board_id == comments.c.board_id)
         .where(notifications.c.user_id == user_id, members.c.user_id == user_id)
-        .order_by(notifications.c.created_at.desc()).limit(100)
+        .order_by(notifications.c.read, notifications.c.created_at.desc()).limit(100)
     )
     async with engine.connect() as conn:
-        return {"notifications": (await conn.execute(query)).mappings().all()}
+        rows = [dict(row) for row in (await conn.execute(query)).mappings()]
+        count = rows[0]["unread_count"] if rows else 0
+        for row in rows:
+            del row["unread_count"]
+        return {"notifications": rows, "unread_count": count}
 
 
 @router.post("/notifications/{notification_id}/read")
-async def mark(notification_id: str, user_id: UserID):
+async def mark(notification_id: str, user_id: UserID, request: Request):
     async with engine.begin() as conn:
-        await conn.execute(notifications.update().where(
-            notifications.c.user_id == user_id, notifications.c.id == notification_id
-        ).values(read=True))
+        accessible = sa.select(comments.c.id).join(members, members.c.board_id == comments.c.board_id).where(
+            members.c.user_id == user_id, comments.c.id == notifications.c.comment_id
+        ).exists()
+        found = await conn.scalar(notifications.update().where(
+            notifications.c.user_id == user_id, notifications.c.id == notification_id, accessible
+        ).values(read=True).returning(notifications.c.id))
+        if not found:
+            raise HTTPException(404, "Notification unavailable")
+    await announce(request, None, [user_id])
     return {"ok": True}

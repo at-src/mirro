@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { readVarString } from "lib0/decoding";
+import { readVarString, readVarUint } from "lib0/decoding";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 import { IndexeddbPersistence } from "y-indexeddb";
@@ -160,6 +160,7 @@ function Room({
     new URLSearchParams(location.search).get("thread") || "",
   );
   const [panel, open] = useState(thread ? "Comments" : "");
+  const [target, setTarget] = useState(new URLSearchParams(location.search).get("comment") || "");
   const [selected, select] = useState<string[]>([]);
   const [preserved, highlight] = useState<string[]>([]);
   const seenUndo = useRef(new Map<string, number>());
@@ -215,6 +216,7 @@ function Room({
     const provider = new WebsocketProvider(wsUrl, board.id, doc, {
       params: {
         undoNotices: "1",
+        discussionNotices: "1",
         generation: String(generation),
         role: board.role,
         token: token(),
@@ -226,6 +228,12 @@ function Room({
     let closed = false;
     provider.messageHandlers[4] = (_, decoder) => {
       if (!closed) onUndo(JSON.parse(readVarString(decoder)));
+    };
+    provider.messageHandlers[5] = (_, decoder) => {
+      if (closed) return;
+      const flags = readVarUint(decoder);
+      if (flags & 1) void refresh(prefix + "/comments");
+      if (flags & 2) void refresh("/notifications");
     };
     const color = ["#694de7", "#21847b", "#cb476e", "#3371d9", "#c36620"][
       doc.clientID % 5
@@ -256,6 +264,8 @@ function Room({
         setConnecting(false);
         setReady(true);
         if (canEdit) void refresh(prefix + "/ai");
+        void refresh(prefix + "/comments");
+        void refresh("/notifications");
       }
     });
     provider.on("status", ({ status }) => {
@@ -364,7 +374,8 @@ function Room({
     await store.destroy();
     doc.destroy();
   }
-  function showComments(id: string) {
+  function showComments(id: string, commentId = "") {
+    setTarget(commentId);
     setThread(id);
     open("Comments");
     if (id) handle.current?.focus(id);
@@ -444,7 +455,7 @@ function Room({
           ))}
           {people.length > 5 && "+" + (people.length - 5)}
         </div>
-        <Inbox />
+        <Inbox boardId={board.id} focus={showComments} />
         <button
           title="Comments"
           aria-label="Comments"
@@ -518,6 +529,7 @@ function Room({
             </header>
             {panel === "Comments" && (
               <Discussion
+                target={target}
                 prefix={prefix}
                 comments={data?.comments || []}
                 canComment={canComment}

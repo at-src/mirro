@@ -213,6 +213,7 @@ def main():
             print("PASS failed upstream request logged without socket token")
         if "ui" in modes:
             run("tests/live.mjs", SIX_BROWSERS="1")
+            run("tests/mentions.mjs")
             run("tests/product.mjs")
             run("tests/ui-audit.mjs")
             run("tests/providers.mjs","cluster","diagram-two","summary","summary-zero","cluster-zero","diagram-zero","critique","voice",

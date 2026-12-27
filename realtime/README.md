@@ -37,6 +37,12 @@ After commit, the initiating HTTP request and connected clients receive the same
 
 Clients opt in with `undoNotices=1`. WebSocket message type 4 carries a length-prefixed JSON string. Only the server can emit it. Redis relays the result alongside the revision hint, and peers receive it after reconciliation. The UI deduplicates by operation ID and version. Feedback is transient, so a disconnected client or an interrupted Redis subscription can miss it. The board changes still reconcile through the normal durable update path.
 
+## Comments and inbox updates
+
+After PostgreSQL commits the comment and its notifications, FastAPI publishes a Redis hint. Connected clients that request `discussionNotices=1` receive WebSocket message type 5 with one byte of flags. Bit 0 refreshes the current board's comments. Bit 1 refreshes the recipient's inbox across all their open boards. No comment text or identifiers travel in the WebSocket hint. The HTTP reads recheck access. Read receipts refresh the recipient's other sessions the same way.
+
+Reconnect and periodic polling recover missed hints. The dashboard polls the inbox every five seconds while active. Background tabs may be throttled by the browser.
+
 ## Failure handling and service boundaries
 
 - Each new AI inverse stores the board sequence at application. When two clusters affect the same note, reversing the older one transfers its prior field values to the next active operation under the same board lock. A human edit between clusters stays in the later inverse. The startup migration adds nullable `rt_ai.base_seq` and older records retain timestamp ordering.

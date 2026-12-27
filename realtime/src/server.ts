@@ -21,7 +21,7 @@ const principalSchema = z.object({
 type Principal = z.infer<typeof principalSchema>
 type Peer = {
   socket: WebSocket, token: string, board: string, generation: number,
-  principal: Principal, alive: boolean, clientId?: number, undoNotices: boolean,
+  principal: Principal, alive: boolean, clientId?: number, undoNotices: boolean, discussionNotices: boolean,
 }
 type Room = { peers: Set<Peer>; presence: awareness.Awareness }
 
@@ -140,6 +140,20 @@ export async function createRealtime(config: Config) {
   sub.on("message", (_topic, message) => {
     try {
       const data = JSON.parse(message)
+      // Private board data stays on the permission-checked HTTP endpoints.
+      // A user on another board receives only the inbox invalidation bit.
+      if (data.discussion && Array.isArray(data.recipients)) {
+        const recipients=new Set(data.recipients)
+        for (const [board, room] of rooms) {
+          if (board!==data.board && !recipients.size) continue
+          for (const peer of room.peers) {
+            if (!peer.discussionNotices) continue
+            const flags=(board===data.board ? 1 : 0) | (recipients.has(peer.principal.user.id) ? 2 : 0)
+            if (flags) send(peer.socket,Uint8Array.of(5,flags))
+          }
+        }
+        return
+      }
       const room = rooms.get(data.board)
       if (!room || data.instance === instance) return
       if (data.awareness) {
@@ -283,6 +297,7 @@ export async function createRealtime(config: Config) {
       await store.run(board, () => {
         if (socket.readyState !== WebSocket.OPEN) return
         peer = { socket, board, generation, token, principal, alive:true,
+          discussionNotices:url.searchParams.get("discussionNotices")==="1",
           undoNotices:url.searchParams.get("undoNotices")==="1" }
         join(peer)
       }, generation, updates => {

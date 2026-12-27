@@ -12,7 +12,7 @@ All URLs below use /api prefix. JSON incl errors {detail:string}. Bearer token f
 - POST /boards {name,workspace_id?} -> Board (defaults to own first workspace)
 - PATCH /boards/{id} {name} -> Board (editor or owner); DELETE /boards/{id} owner -> {ok:true}
 - POST /join {token} -> Board. Token = share link token. Sign in/register first.
-- GET /notifications -> {notifications:[{id,board_id,object_id,comment_id,kind:'reply'|'mention',text,name,read,created_at}]}
+- GET /notifications -> {unread_count,notifications:[{id,board_id,board_name,object_id,comment_id,kind:'reply'|'mention',text,name,read,created_at}]}. Counts all accessible unread messages. Returns up to 100 items, unread first, newest first within each group.
 - POST /notifications/{id}/read -> {ok:true}
 
 Remaining paths relative to /api/boards/{id}. Also see ../CONTRACT.md
@@ -21,7 +21,7 @@ Remaining paths relative to /api/boards/{id}. Also see ../CONTRACT.md
 - POST /shares {role:editor/commenter/viewer,existing_id?:string} owner -> {token,id,created_at}. Returns the same active reusable link for the board and role. Supplying existing_id copies only that link and returns 409 if unavailable.
 - GET /shares -> {shares:[{id,role,created_at,reusable}]} or DELETE /shares/{id} owner -> {ok:true}. Earlier links with reusable=false can still be redeemed or revoked.
 - GET /comments -> {comments:[Comment]}. Comment={id,user_id,name,text,object_id,parent_id|null,created_at,ai:boolean}. Poll for live updates.
-- POST /comments {object_id,text,parent_id?:string,mentions?:string[] user ids} -> Comment. Also recognizes @Display Name.
+- POST /comments {object_id,text,parent_id?:string,mentions?:string[] user ids} -> Comment. Send the selected member IDs to disambiguate identical names. Unique typed @Display Name mentions also work. The optional Idempotency-Key header deduplicates retries per author and board. A reply mentioning its recipient produces one notification. Self-mentions produce none.
 - POST /jobs {kind:'diagram'|'cluster'|'summary'|'critique',prompt?:string,object_ids?:string[],x?:number,y?:number} -> Job. x,y top-left of generated content world coords. object_ids selected IDs required for cluster. GET /jobs/{job_id} -> Job={id,kind,status:'queued'|'processing'|'generating'|'applying'|'completed'|'failed',progress:0..100,error:string|null,result:null|{operation_id?:string,summary?:string,comment_ids?:string[]}}. Poll every ~1s.
 - Optional `Idempotency-Key` on POST /jobs scopes retries to a board and user. An identical request returns the original job. Changing the payload for the same key returns 409. The web client retries once on a network failure or gateway 502, 503 or 504. See [worker delivery](../docs/worker.md).
 - POST /transcribe multipart file field 'file' -> {text} (web to add sticky)

@@ -148,6 +148,64 @@ def test_mentions_and_replies(client, monkeypatch):
     assert len(client.get(path, headers=editor).json()["comments"]) == 2
 
 
+def test_notification_ownership_retries_and_revocation(client, monkeypatch):
+    async def anchor(board_id, path):
+        return {"id": "note"}
+    monkeypatch.setattr(discussions, "realtime", anchor)
+    session = client.post("/api/eval/session").json()
+    owner, editor, viewer = [token(session[r+"_token"]) for r in ("owner","editor","viewer")]
+    board = "/api/boards/" + session["board_id"]
+    editor_id = client.get("/api/me",headers=editor).json()["id"]
+    owner_id = client.get("/api/me",headers=owner).json()["id"]
+    def inbox(auth):
+        return client.get("/api/notifications",headers=auth).json()
+    body = {"object_id":"note","text":"Review@Editor @Owner", "mentions":[editor_id,editor_id,owner_id]}
+    headers = {**owner, "Idempotency-Key": "one-message"}
+    def send(_):
+        return client.post(board+"/comments",headers=headers,json=body).json()["id"]
+    with ThreadPoolExecutor(3) as pool:
+        assert len(set(pool.map(send, range(3)))) == 1
+    assert client.post(board+"/comments",headers=headers,json={**body,"text":"changed"}).status_code == 409
+    assert inbox(owner)["unread_count"] == 0
+    data = inbox(editor)
+    assert data["unread_count"] == len(data["notifications"]) == 1
+    item = data["notifications"][0]
+    assert item["board_name"] == "Evaluation board" and item["name"] == "Owner"
+    read = "/api/notifications/"+item["id"]+"/read"
+    assert client.post(read,headers=viewer).status_code == 404
+    assert inbox(editor)["unread_count"] == 1
+    assert client.post(read,headers=editor).is_success
+    assert inbox(editor)["unread_count"] == 0
+    assert client.delete(board+"/members/"+editor_id,headers=owner).is_success
+    assert client.post(board+"/comments",headers=owner,json=body).is_success
+    assert inbox(editor) == {"notifications":[],"unread_count":0}
+    assert client.post(read,headers=editor).status_code == 404
+
+
+def test_dropdown_disambiguates_names_when_signaling_is_down(client, monkeypatch):
+    async def anchor(board_id, path):
+        return {"id":"note"}
+    async def unavailable(*args):
+        raise TimeoutError
+    monkeypatch.setattr(discussions,"realtime",anchor)
+    if app.state.redis is not None:
+        monkeypatch.setattr(app.state.redis,"publish",unavailable)
+    session = client.post("/api/eval/session").json()
+    owner, editor, viewer = [token(session[r+"_token"]) for r in ("owner","editor","viewer")]
+    editor_id = client.get("/api/me",headers=editor).json()["id"]
+    viewer_id = client.get("/api/me",headers=viewer).json()["id"]
+    async def rename():
+        async with db.engine.begin() as conn:
+            await conn.execute(db.users.update().where(db.users.c.id.in_([editor_id,viewer_id])).values(name="Sam Lee"))
+    client.portal.call(rename)
+    path = "/api/boards/"+session["board_id"]+"/comments"
+    assert client.post(path,headers=owner,json={
+        "object_id":"note","text":"@Sam Lee please check","mentions":[editor_id]
+    }).is_success
+    assert client.get("/api/notifications",headers=editor).json()["unread_count"] == 1
+    assert client.get("/api/notifications",headers=viewer).json()["unread_count"] == 0
+
+
 def test_workspace_owner_can_rename_and_delete_in_isolation(client):
     session = client.post("/api/eval/session").json()
     owner = token(session["owner_token"])

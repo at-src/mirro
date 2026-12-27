@@ -42,6 +42,7 @@ export type Comment = {
 export function Discussion({
   prefix,
   comments,
+  target,
   canComment,
   thread,
   change,
@@ -49,6 +50,7 @@ export function Discussion({
   pick,
 }: Base & {
   comments: Comment[];
+  target?: string;
   canComment: boolean;
   thread: string;
   change: (id: string) => void;
@@ -58,6 +60,10 @@ export function Discussion({
   const [reply, setReply] = useState("");
   const [text, setText] = useState("");
   const [show, set] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [picked, setPicked] = useState<Member[]>([]);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const destination = useRef<HTMLDivElement>(null);
   const members = useData<{ members: Member[] }>(prefix + "/members");
   const list = comments.filter(
     (c) => (!thread || c.object_id === thread) && !c.parent_id,
@@ -70,9 +76,13 @@ export function Discussion({
       setReply("");
   }, [thread, reply, comments]);
   const mention = text.match(/@([^@\n]*)$/);
+  const targetLoaded = comments.some(c => c.id === target && c.object_id === thread);
+  useEffect(() => {
+    if (targetLoaded) destination.current?.scrollIntoView({block:"center"});
+  }, [target, targetLoaded]);
   function comment(c: Comment) {
     return (
-      <div key={c.id} className="comment">
+      <div key={c.id} className="comment" ref={c.id===target ? destination : undefined}>
         <div className="row">
           <Avatar name={c.ai ? "Facilitator" : c.name} />
           <b>{c.ai ? "AI Facilitator" : c.name}</b>
@@ -136,17 +146,25 @@ export function Discussion({
           className="composer"
           onSubmit={(e) => {
             e.preventDefault();
-            api(prefix + "/comments", {
+            if (sending || !text.trim()) return;
+            setSending(true);
+            api<Comment>(prefix + "/comments", {
               object_id: thread,
               text,
               parent_id: reply || undefined,
-            })
-              .then(() => {
+              mentions: picked.map(member=>member.id),
+            }, "POST", crypto.getRandomValues(new Uint32Array(4)).join("-"))
+              .then((created) => {
                 setText("");
                 setReply("");
-                refresh(prefix + "/comments");
+                setPicked([]);
+                set(false);
+                query.setQueryData<{comments:Comment[]}>([prefix + "/comments"], current =>
+                  current && !current.comments.some(c=>c.id===created.id)
+                    ? {comments:[...current.comments,created]} : current);
               })
-              .catch(report);
+              .catch(report)
+              .finally(()=>setSending(false));
           }}
         >
           {reply && (
@@ -155,15 +173,25 @@ export function Discussion({
             </button>
           )}
           <textarea
+            ref={input}
+            disabled={sending}
             placeholder={reply ? "Write a reply…" : "Add a comment or @mention"}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              const value=e.target.value;
+              setText(value);
+              set(false);
+              setPicked(prev=>prev.filter(m=>{
+                const name=m.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                return new RegExp("(^|\\s)@"+name+"(?![\\p{L}\\p{N}_])","u").test(value);
+              }));
+            }}
             required
           />
           {(mention || show) &&
             members.data?.members
               .filter((m) =>
-                m.name
+                show || m.name
                   .toLowerCase()
                   .startsWith(mention?.[1].toLowerCase() || ""),
               )
@@ -172,8 +200,12 @@ export function Discussion({
                   type="button"
                   key={m.id}
                   onClick={() => {
-                    setText(text.replace(/@[^@\n]*$/, "") + "@" + m.name + " ");
+                    const before = show && !text.endsWith("@") ? text : text.slice(0,mention?.index);
+                    const space = before && !/\s$/.test(before) ? " " : "";
+                    setText(before + space + "@" + m.name + " ");
+                    setPicked(prev=>[...prev.filter(other=>other.id!==m.id),m]);
                     set(false);
+                    input.current?.focus();
                   }}
                 >
                   @{m.name}
@@ -183,7 +215,7 @@ export function Discussion({
             <button type="button" title="Mention" onClick={() => set(!show)}>
               <AtSign />
             </button>
-            <button className="primary push" disabled={!text.trim()}>
+            <button className="primary push" disabled={sending || !text.trim()}>
               <Send />
               Post
             </button>

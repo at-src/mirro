@@ -91,7 +91,7 @@ export async function api<T = unknown>(
       cache: "no-store",
       signal,
     });
-  // Only keyed AI submissions can safely replay an ambiguous response.
+  // Only requests with a server-side idempotency key can replay an ambiguous response.
   const first = await send().catch((error) => {
     if (!idempotencyKey || !(error instanceof TypeError)) throw error;
     return null;
@@ -123,6 +123,7 @@ export function useData<T>(path: string, interval?: number, enabled = true) {
     queryKey: [path],
     queryFn: () => api<T>(path),
     refetchInterval: interval,
+    refetchIntervalInBackground: path==="/notifications" || path.endsWith("/comments"),
     enabled,
   });
 }
