@@ -10,7 +10,7 @@ import {
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 import {
-  bounds, box, center, commentAnchor, connectorTarget, delta, duplicate, extent, frameContents, hit, insert, line,
+  bounds, box, center, commentAnchor, connectorTarget, contains, delta, duplicate, extent, frameContents, framePoint, hit, insert, line,
   makeItem, ordered, overlaps, sizes, template, type Box, type Camera, type Item, type Items, type Kind, type Point,
 } from './model'
 import { accent, exportBoard, fill, fitText, handles, render, textCenter, textLayout, type Format } from './render'
@@ -58,6 +58,21 @@ function pair(points:Map<number,Point>) {
 }
 function pick(ids:string[],items:Items) {
   return ids.map(id=>items.get(id)).filter((i):i is Item=>!!i)
+}
+
+function framePreview(active:Item[], ghosts:Item[], moving:boolean, view:Items) {
+  const frames = (ghosts.length ? ghosts : active).filter(r=>r.type==='frame')
+  if (frames.length && moving && ghosts.length) {
+    // A move carries the set picked at pointer-down, even over new objects.
+    return new Set(ghosts.map(r=>r.id))
+  }
+  if (!frames.length && ghosts.length) {
+    const points = ghosts.map(r=>framePoint(r,view,textCenter))
+    for (const r of view.values()) {
+      if (r.type==='frame' && points.some(p=>contains(r,p))) frames.push(r)
+    }
+  }
+  if (frames.length) return new Set(frameContents(frames.map(f=>f.id),view,textCenter))
 }
 
 function SelectionToolbar({area,viewport,hasPin,children}:{
@@ -462,6 +477,9 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   const wire = ghosts.length===1 && ghosts[0].type==='connector' && gesture.current?.mode!=='move'
     ? ghosts[0] : undefined
   const targets = wire ? [wire.from,wire.to] : [snap]
+  const highlighted = editing ? undefined : framePreview(active,ghosts,gesture.current?.mode==='move',view)
+  // Selected frames already have a border and resize handles.
+  if (highlighted) for (const r of active) if (r.type==='frame') highlighted.delete(r.id)
   const actionColors = first && ['text','connector'].includes(first.type)?inks:fills
 
   return <div className="mc-root" ref={host} style={{backgroundSize:pitch+'px '+pitch+'px',backgroundPosition:cam.x+'px '+cam.y+'px'}}>
@@ -478,7 +496,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
         <Layer listening={false}>
           <Shape perfectDrawEnabled={false} listening={false}
             sceneFunc={ctx=>{
-              render(ctx._context,cam,size,scene,view,textItem?.id)
+              render(ctx._context,cam,size,scene,view,textItem?.id,highlighted)
               // This changes after a draw, not when sync merely reports a connected socket.
               const el = host.current
               if (el && el.dataset.renderedObjects !== String(items.size)) {

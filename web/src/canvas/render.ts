@@ -192,7 +192,26 @@ function canvasPainter(ctx:CanvasRenderingContext2D): Painter {
   }
 }
 
-export function render(ctx:CanvasRenderingContext2D, cam:Camera, size:Point, list:Item[], items:Items, editing?:string) {
+// Paint transient outlines only on the interactive canvas, never into exports.
+function highlight(ctx:CanvasRenderingContext2D,r:Item,items:Items,zoom:number) {
+  const gap = 3/zoom
+  ctx.beginPath()
+  if (r.type==='connector') {
+    const [a,b] = line(r,items)
+    ctx.moveTo(a.x,a.y)
+    ctx.lineTo(b.x,b.y)
+  } else if (r.type==='ellipse') {
+    ctx.ellipse(r.x+r.w/2,r.y+r.h/2,Math.abs(r.w)/2+gap,Math.abs(r.h)/2+gap,0,0,Math.PI*2)
+  } else {
+    const radius = r.type==='rect' ? 9 : r.type==='frame' ? 6 : 4
+    ctx.roundRect(r.x-gap,r.y-gap,r.w+2*gap,r.h+2*gap,radius+gap)
+  }
+  ctx.lineWidth = (r.type==='connector' ? 4 : 2)/zoom
+  ctx.strokeStyle = r.type==='frame' ? accent : accent+'b3'
+  ctx.stroke()
+}
+
+export function render(ctx:CanvasRenderingContext2D, cam:Camera, size:Point, list:Item[], items:Items, editing?:string, highlighted?:Set<string>) {
   const {x,y,zoom} = cam
   const viewport = { x: (-x - 48)/zoom, y: (-y - 48)/zoom, w: (size.x+96)/zoom, h: (size.y+96)/zoom }
   ctx.save()
@@ -200,7 +219,9 @@ export function render(ctx:CanvasRenderingContext2D, cam:Camera, size:Point, lis
   ctx.scale(zoom,zoom)
   const painter = canvasPainter(ctx)
   for (const r of list) {
-    if (overlaps(viewport,bounds(r,items))) paint(painter,r,items,r.id !== editing,zoom)
+    if (!overlaps(viewport,bounds(r,items))) continue
+    paint(painter,r,items,r.id !== editing,zoom)
+    if (highlighted?.has(r.id)) highlight(ctx,r,items,zoom)
   }
   ctx.restore()
 }

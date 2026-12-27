@@ -196,6 +196,10 @@ export function ordered(items: Items): Item[] {
     || (a.id < b.id ? -1 : a.id === b.id ? 0 : 1))
 }
 
+export function framePoint(child:Item, items:Items, textCenter:(item:Item)=>Point) {
+  return child.type==='text' && child.text ? textCenter(child) : center(bounds(child,items))
+}
+
 export function frameContents(ids: string[], items: Items, textCenter:(item:Item)=>Point) {
   const all = new Set(ids)
   for (const id of ids) {
@@ -203,8 +207,7 @@ export function frameContents(ids: string[], items: Items, textCenter:(item:Item
     if (f?.type !== 'frame') continue
     for (const child of items.values()) {
       if (child.type === 'frame') continue
-      const point=child.type==='text' && child.text ? textCenter(child) : center(bounds(child,items))
-      if (contains(f,point)) all.add(child.id)
+      if (contains(f,framePoint(child,items,textCenter))) all.add(child.id)
     }
   }
   return [...all]
