@@ -95,6 +95,42 @@ try {
     assert.ok(Math.abs(b.x-Math.min(x,x+sx*190))<1 && Math.abs(b.y-Math.min(y,y+sy*145))<1);
     await clearSelection();
   }
+  async function frameOverlap(zoom) {
+    await button("Rectangle").click();
+    await drag(450,300,280,200);
+    await button("Frame").click();
+    await page.mouse.move(600,220);
+    await page.mouse.down();
+    await page.mouse.move(900,550,{steps:4});
+    async function pixels() {
+      return surface.locator("canvas").evaluate(async el=>{
+        await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+        const b=el.getBoundingClientRect();
+        const ctx=el.getContext("2d");
+        const red=x=>ctx.getImageData(Math.round((x-b.left)*el.width/b.width),
+          Math.round((400-b.top)*el.height/b.height),1,1).data[0];
+        return {preview:red(597),edge:Math.min(red(599),red(600)),inside:red(630),outside:red(570)};
+      });
+    }
+    const drawing=await pixels();
+    assert.ok(drawing.preview<drawing.outside-30,"Purple frame preview crosses the rectangle");
+    await page.mouse.up();
+    await page.mouse.click(320,410);
+    await expect(outline).toHaveCount(0);
+    const saved=await pixels();
+    assert.ok(saved.edge<saved.outside-12,"Unselected frame border stays above the rectangle");
+    assert.equal(saved.inside,saved.outside,"Frame background stays behind the rectangle");
+    if (zoom===1) {
+      const download=page.waitForEvent("download");
+      await button("Board menu").click();
+      await button("Export SVG").click();
+      const svg=await readFile(await (await download).path(),"utf8");
+      assert.match(svg,/fill="#efeff575".*fill="#d9e8ff".*fill="none" stroke="#aaa7b9"/);
+    }
+    await page.keyboard.press("Control+a");
+    await clearSelection();
+    console.log("PASS",zoom,"frame preview, foreground border and background fill");
+  }
   for (const zoom of [.28,.5,1,2]) {
     await button("Reset zoom").click();
     if (zoom!==1) await client.send("Input.dispatchMouseEvent",{
@@ -102,6 +138,7 @@ try {
     });
     await expect(button("Reset zoom")).toHaveText(Math.round(zoom*100)+"%");
     await checkViewport();
+    await frameOverlap(zoom);
     await ellipsePreview(-1,-1);
     await ellipsePreview(-1,1);
     await ellipsePreview(1,-1);

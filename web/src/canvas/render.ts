@@ -31,7 +31,7 @@ function paint(out: Painter, r: Item, items:Items, showText:boolean, zoom:number
     const arc = 'a'+w/2+' '+h/2+' 0 1 0 '
     out.path('M'+x+' '+at.y+arc+w+' 0'+arc+(-w)+' 0Z',color,'#56526a',1.5)
   } else if (type === 'frame') {
-    out.path(rect(r,6),color+'75','#aaa7b9',1)
+    out.path(rect(r,6),color+'75')
     at = {x:x+1,y:y-13}
   } else if (type === 'sticky') {
     if (zoom > .28) out.path(rect({...r,y:y+3},4),'#342d2817')
@@ -99,18 +99,31 @@ function highlight(ctx:CanvasRenderingContext2D,r:Item,items:Items,zoom:number) 
   ctx.stroke()
 }
 
+function paintScene(out:Painter, list:Item[], items:Items, zoom=1, viewport?:Box, editing?:string, outline?:(r:Item)=>void) {
+  // Frames sort first for background fills and hit testing. Defer only
+  // their outlines so objects crossing a frame never hide the boundary.
+  const frames:Item[] = []
+  for (const r of list) {
+    if (viewport && !overlaps(viewport,bounds(r,items))) continue
+    paint(out,r,items,r.id !== editing,zoom)
+    if (r.type==='frame') frames.push(r)
+    else outline?.(r)
+  }
+  for (const r of frames) {
+    out.path(rect(r,6),'none','#aaa7b9',Math.max(1,1/zoom))
+    outline?.(r)
+  }
+}
+
 export function render(ctx:CanvasRenderingContext2D, cam:Camera, size:Point, list:Item[], items:Items, editing?:string, highlighted?:Set<string>) {
   const {x,y,zoom} = cam
   const viewport = { x: (-x - 48)/zoom, y: (-y - 48)/zoom, w: (size.x+96)/zoom, h: (size.y+96)/zoom }
   ctx.save()
   ctx.translate(x,y)
   ctx.scale(zoom,zoom)
-  const painter = canvasPainter(ctx)
-  for (const r of list) {
-    if (!overlaps(viewport,bounds(r,items))) continue
-    paint(painter,r,items,r.id !== editing,zoom)
-    if (highlighted?.has(r.id)) highlight(ctx,r,items,zoom)
-  }
+  paintScene(canvasPainter(ctx),list,items,zoom,viewport,editing,highlighted && (r=>{
+    if (highlighted.has(r.id)) highlight(ctx,r,items,zoom)
+  }))
   ctx.restore()
 }
 
@@ -145,7 +158,7 @@ export async function exportBoard(items:Items, format:Format) {
         svg += '<text x="'+p.x+'" y="'+p.y+'" text-anchor="'+(left?'start':'middle')+'" dominant-baseline="middle" font-weight="500" font-size="'+size+'" fill="'+color+'" font-family="Inter, Arial, sans-serif">'+escapeXML(s)+'</text>'
       },
     }
-    for (const r of list) paint(out,r,items,true,1)
+    paintScene(out,list,items)
     download(format, new Blob([svg+'</g></svg>'],{type:'image/svg+xml'}))
     return
   }
@@ -159,8 +172,7 @@ export async function exportBoard(items:Items, format:Format) {
   ctx.fillRect(0,0,image.width,image.height)
   ctx.scale(ratio,ratio)
   ctx.translate(x,y)
-  const out = canvasPainter(ctx)
-  for (const r of list) paint(out,r,items,true,1)
+  paintScene(canvasPainter(ctx),list,items)
   if (format === 'png') {
     image.toBlob(blob => { if (blob) download(format,blob) }, 'image/png')
   } else {
