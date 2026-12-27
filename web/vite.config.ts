@@ -23,6 +23,22 @@ export default defineConfig({
   plugins: [
     react(),
     {
+      name: "inline-initial-styles",
+      apply: "build",
+      transformIndexHtml: {
+        order: "post",
+        handler(html, { bundle }) {
+          // The initial stylesheet is small. Serve it with the login form
+          // so a slow asset request cannot block the first paint. Leave
+          // lazy editor CSS and the fonts as independently cached files.
+          return html.replace(/<link rel="stylesheet"[^>]*href="\/([^"]+)"[^>]*>/g, (tag, file) => {
+            const css = bundle?.[file];
+            return css?.type === "asset" ? `<style>${css.source}</style>` : tag;
+          });
+        },
+      },
+    },
+    {
       name: "offline-shell",
       apply: "build",
       enforce: "post",

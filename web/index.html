@@ -8,6 +8,93 @@
   </head>
   <body style="margin: 0">
     <div id="root"></div>
+    <!-- A cold visit can display and fill the form while the application downloads. -->
+    <template id="signed-out">
+      <main class="auth">
+        <section>
+          <a class="logo" href="/"><img width="32" height="32" src="/mark.svg" alt="" />mirro</a>
+          <form method="post">
+            <h1>Welcome back</h1>
+            <p id="intro">Sign in to your Mirro workspace.</p>
+            <div id="full-name" hidden>
+              <label>Full name<input name="name" placeholder="Alex Morgan" autocomplete="name" required disabled /></label>
+            </div>
+            <label>Email<input name="email" type="email" autocomplete="email" placeholder="you@company.com" required /></label>
+            <label>Password<input name="password" type="password" autocomplete="current-password" minlength="8" placeholder="Enter your password" required /></label>
+            <p role="alert" class="error" hidden></p>
+            <button type="submit" class="primary wide">
+              <span>Sign in</span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14m-7-7 7 7-7 7"/>
+              </svg>
+            </button>
+            <div class="switch">
+              <span>New to Mirro?</span>
+              <button type="button" class="link">Create account</button>
+            </div>
+          </form>
+          <small>Mirro · Collaborative whiteboards</small>
+        </section>
+        <aside class="art" aria-hidden="true">
+          <div class="scene">
+            <div class="art-note yellow">What if we made it simpler?<span>✳</span></div>
+            <svg class="swoop" viewBox="0 0 270 140">
+              <path d="M9 14 C 15 147 144 128 143 65 C139 2 52 105 246 105 M220 85 L250 105 223 124" fill="none" stroke="#28233d" stroke-width="5" stroke-linecap="round"/>
+            </svg>
+            <div class="art-note mint">
+              <svg viewBox="0 0 24 24" fill="#fefafb" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+                <path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.9-6.2-3.3-6.2 3.3L7 14.2 2 9.3l6.9-1Z"/>
+              </svg>
+              Try it out
+            </div>
+            <div class="art-note pink">Ship it!</div>
+            <div class="pointer violet"><svg viewBox="0 0 24 24"><path d="M4 4l17 7-7 3-3 7Z"/></svg>Maya</div>
+            <div class="pointer coral"><svg viewBox="0 0 24 24"><path d="M4 4l17 7-7 3-3 7Z"/></svg>Kai</div>
+          </div>
+        </aside>
+      </main>
+    </template>
+    <script>
+      if (!sessionStorage.getItem("token") && !localStorage.getItem("token") &&
+          !new URLSearchParams(location.hash.slice(1)).get("token")) {
+        document.getElementById("root").append(document.getElementById("signed-out").content);
+        const form = document.querySelector(".auth form");
+        const toggle = form.querySelector(".switch button");
+        const submit = form.querySelector("button[type=submit]");
+        const invite = location.pathname.startsWith("/join/");
+        const intro = form.querySelector("#intro");
+        if (invite) intro.textContent = "Sign in or create an account to join this board.";
+        toggle.onclick = () => {
+          const fullName = form.querySelector("#full-name");
+          const register = fullName.hidden;
+          fullName.hidden = fullName.querySelector("input").disabled = !register;
+          form.querySelector("h1").textContent = register ? "Create your account" : "Welcome back";
+          if (!invite) intro.textContent = register ? "Start your first shared whiteboard." : "Sign in to your Mirro workspace.";
+          const password = form.querySelector("input[type=password]");
+          password.autocomplete = register ? "new-password" : "current-password";
+          password.placeholder = register ? "At least 8 characters" : "Enter your password";
+          submit.querySelector("span").textContent = register ? "Create account" : "Sign in";
+          form.querySelector(".switch span").textContent = register ? "Have an account?" : "New to Mirro?";
+          toggle.textContent = register ? "Sign in" : "Create account";
+          form.querySelector(".error").hidden = true;
+        };
+        // main.tsx takes over the same form. Never put credentials in a URL
+        // or submit twice if the user finishes typing before it loads.
+        form.onsubmit = event => {
+          event.preventDefault();
+          form.dataset.pending = "true";
+          submit.disabled = toggle.disabled = true;
+          submit.querySelector("span").textContent = "Connecting…";
+        };
+        window.addEventListener("error", event => {
+          if (event.target instanceof HTMLScriptElement && form.isConnected) {
+            const error = form.querySelector(".error");
+            error.hidden = false;
+            error.textContent = "Mirro could not load. Check your connection and refresh.";
+          }
+        }, true);
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { ArrowRight, MousePointer2, Star } from "lucide-react";
 import "@fontsource-variable/inter";
 import "./style.css";
 import {
@@ -9,7 +8,6 @@ import {
   ApiError,
   dashboardPaths,
   ErrorBox,
-  Logo,
   logout,
   Notices,
   query,
@@ -56,130 +54,6 @@ function openBoard(id: string, created?: Board) {
 }
 function startSession() {
   return { opening: boardId ? openBoard(boardId) : null };
-}
-const initialSession = token() ? startSession() : null;
-
-function Auth({ onSuccess }: { onSuccess: (user: User) => void }) {
-  const [register, setRegister] = useState(false);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  return (
-    <main className="auth">
-      <section>
-        <Logo />
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setBusy(true);
-            setError("");
-            try {
-              const fields = Object.fromEntries(new FormData(e.currentTarget));
-              const result = await api<{ token: string; user: User }>(
-                "/auth/" + (register ? "register" : "login"),
-                fields,
-              );
-              localStorage.setItem("token", result.token);
-              onSuccess(result.user);
-            } catch (e) {
-              setError((e as Error).message);
-              setBusy(false);
-            }
-          }}
-        >
-          <h1>{register ? "Create your account" : "Welcome back"}</h1>
-          <p>
-            {share
-              ? "Sign in or create an account to join this board."
-              : register
-                ? "Start your first shared whiteboard."
-                : "Sign in to your Mirro workspace."}
-          </p>
-          {register && (
-            <label>
-              Full name
-              <input
-                required
-                name="name"
-                placeholder="Alex Morgan"
-                autoComplete="name"
-              />
-            </label>
-          )}
-          <label>
-            Email
-            <input
-              name="email"
-              type="email"
-              autoComplete="email"
-              placeholder="you@company.com"
-              required
-            />
-          </label>
-          <label>
-            Password
-            <input
-              name="password"
-              type="password"
-              autoComplete={register ? "new-password" : "current-password"}
-              minLength={8}
-              placeholder={
-                register ? "At least 8 characters" : "Enter your password"
-              }
-              required
-            />
-          </label>
-          <ErrorBox error={error} />
-          <button className="primary wide" disabled={busy}>
-            {busy ? "Please wait…" : register ? "Create account" : "Sign in"}{" "}
-            <ArrowRight />
-          </button>
-          <div className="switch">
-            {register ? "Have an account?" : "New to Mirro?"}{" "}
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                setRegister(!register);
-                setError("");
-              }}
-            >
-              {register ? "Sign in" : "Create account"}
-            </button>
-          </div>
-        </form>
-        <small>Mirro · Collaborative whiteboards</small>
-      </section>
-      <aside className="art" aria-hidden="true">
-        <div className="scene">
-          <div className="art-note yellow">
-            What if we made it simpler?<span>✳</span>
-          </div>
-          <svg className="swoop" viewBox="0 0 270 140">
-            <path
-              d="M9 14 C 15 147 144 128 143 65 C139 2 52 105 246 105 M220 85 L250 105 223 124"
-              fill="none"
-              stroke="#28233d"
-              strokeWidth="5"
-              strokeLinecap="round"
-            />
-          </svg>
-          <div className="art-note mint">
-            <Star size={70} fill="#fefafb" strokeWidth={1.5} />
-            Try it out
-          </div>
-          <div className="art-note pink">Ship it!</div>
-          <div className="pointer violet">
-            <MousePointer2 />
-            Maya
-          </div>
-          <div className="pointer coral">
-            <MousePointer2 />
-            Kai
-          </div>
-        </div>
-      </aside>
-    </main>
-  );
 }
 function Account({ opening: initialOpening }: ReturnType<typeof startSession>) {
   const [opening, setOpening] = useState(initialOpening);
@@ -273,30 +147,62 @@ function Account({ opening: initialOpening }: ReturnType<typeof startSession>) {
   return <Editor key={opening.id} id={opening.id} metadata={opening.metadata}
     freshBlank={opening.freshBlank} user={user} />;
 }
-function App() {
-  const [session, setSession] = useState(initialSession);
-  useEffect(() => {
-    if (session && import.meta.env.PROD && "serviceWorker" in navigator) {
-      void installOfflineShell(!!session.opening).catch((error) =>
-        console.warn("Unable to install offline support", error),
-      );
-    }
-  }, [session]);
-  if (session) return <Account opening={session.opening} />;
-  return (
-    <Auth onSuccess={(user) => {
-      // The login and registration responses include the authenticated profile.
-      query.setQueryData(["/me"], user);
-      setSession(startSession());
-    }} />
+function mount() {
+  const session = startSession();
+  createRoot(document.getElementById("root")!).render(
+    <QueryClientProvider client={query}>
+      <Account opening={session.opening} />
+      <Notices />
+    </QueryClientProvider>,
   );
+  if (import.meta.env.PROD && "serviceWorker" in navigator) {
+    void installOfflineShell(!!session.opening).catch((error) =>
+      console.warn("Unable to install offline support", error),
+    );
+  }
 }
-createRoot(document.getElementById("root")!).render(
-  <QueryClientProvider client={query}>
-    <App />
-    <Notices />
-  </QueryClientProvider>,
-);
+
+// Bind the real API to the already interactive form without replacing
+// the inputs, losing focus or dropping password-manager autofill.
+function bindLogin(form: HTMLFormElement) {
+  const submit = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
+  const toggle = form.querySelector<HTMLButtonElement>(".switch button")!;
+  const label = submit.querySelector("span")!;
+  const error = form.querySelector<HTMLElement>(".error")!;
+  let busy = false;
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    error.hidden = true;
+    const fields = Object.fromEntries(new FormData(form));
+    const register = "name" in fields;
+    submit.disabled = toggle.disabled = true;
+    label.textContent = "Please wait…";
+    try {
+      const result = await api<{ token: string; user: User }>(
+        register ? "/auth/register" : "/auth/login", fields,
+      );
+      localStorage.setItem("token", result.token);
+      query.setQueryData(["/me"], result.user);
+      mount();
+    } catch (e) {
+      error.textContent = (e as Error).message;
+      error.hidden = false;
+      label.textContent = register ? "Create account" : "Sign in";
+      submit.disabled = toggle.disabled = busy = false;
+    }
+  };
+  if (form.dataset.pending) {
+    submit.disabled = toggle.disabled = false;
+    label.textContent = form.querySelector("#full-name")!.hasAttribute("hidden")
+      ? "Sign in" : "Create account";
+    form.requestSubmit();
+  }
+}
+if (token()) mount();
+else bindLogin(document.querySelector<HTMLFormElement>(".auth form")!);
+
 async function installOfflineShell(opening: boolean) {
   // Don't compete with the first navigation for bandwidth while precaching
   // optional export and font assets. Failure must not prevent online editing.
