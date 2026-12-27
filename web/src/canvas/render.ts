@@ -1,22 +1,20 @@
 import { bounds, colors, end, extent, line, ordered, overlaps } from './model'
 import type { Box, Camera, Item, Items, Point } from './model'
 
-const ink = '#282633'
+export const ink = '#282633'
 export const accent = '#6545ed'
 export const font = '"Inter Variable", Inter, Arial, sans-serif'
 export const fontSize = (r: Item) => r.fontSize || (r.type === 'text' ? 24 : r.type === 'frame' || r.type === 'connector' ? 14 : 17)
 export const fill = (r: Item) => /^#[a-f0-9]{3,8}$/i.test(r.color || '') ? r.color! : colors[r.type]
 
 const measure = document.createElement('canvas').getContext('2d')!
-const labels = new WeakMap<Item, string[]>()
-function wrap(r: Item) {
-  const cached = labels.get(r)
-  if (cached) return cached
-  const size = fontSize(r)
+function useFont(r:Item) {
+  measure.font = '500 ' + fontSize(r) + 'px ' + font
+}
+
+function wrap(r: Item, w:number, n:number) {
   const lines: string[] = []
-  const w = Math.max(size, r.w * (r.type === 'ellipse' ? .72 : 1) - (r.type === 'text' ? 4 : 24))
-  const n = r.type === 'frame' || r.type === 'connector' ? 1 : Math.max(1, Math.floor(r.h/(size*1.3)))
-  measure.font = '500 ' + size + 'px ' + font
+  useFont(r)
   for (const p of r.text.split('\n')) {
     let s = ''
     for (const word of p.split(/(\s+)/)) {
@@ -43,8 +41,56 @@ function wrap(r: Item) {
     lines.length = n
     lines[n-1] = Array.from(lines[n-1]).slice(0,-1).join('') + '…'
   }
-  labels.set(r,lines)
   return lines
+}
+
+// The input, canvas and exporters use the same unscaled line boxes.
+const labels = new WeakMap<Item, ReturnType<typeof layout>>()
+function layout(r:Item) {
+  const size = fontSize(r), step = size * 1.3
+  const text = r.type === 'text', frame = r.type === 'frame'
+  const inset = text ? 2 : frame ? 1 : 12 + (r.type === 'ellipse' ? r.w * .14 : 0)
+  const width = Math.max(1, r.w - inset * 2)
+  const limit = frame || r.type === 'connector' ? 1 : Math.max(1, Math.floor(r.h / step))
+  const lines = wrap(r,width,limit)
+  const top = text ? 2 : frame ? -13 - step/2 : (r.h - lines.length * step)/2
+  return {lines,step,top,width,inset,left:text || frame}
+}
+export function textLayout(r:Item) {
+  let value = labels.get(r)
+  if (!value) {
+    value = layout(r)
+    labels.set(r,value)
+  }
+  return value
+}
+
+// Persist dimensions with the originating edit so connectors, selection and
+// undo use the same geometry on other clients, even when they lack the font.
+export function fitText(r:Item) {
+  const size = fontSize(r)
+  let w = r.w
+  if (r.autoWidth) {
+    useFont(r)
+    let longest = Math.min(size,16)
+    for (const line of r.text.split('\n')) {
+      longest = Math.max(longest,measure.measureText(line).width)
+      if (longest >= 600) break
+    }
+    w = Math.ceil(Math.min(600,longest))+6
+  }
+  const count = wrap(r,Math.max(1,w-4),Infinity).length
+  return {w,h:Math.ceil(count*size*1.3)+4}
+}
+
+// A manually widened label can have a lot of empty space after its text.
+// Use the visible lines for frame membership without changing its wrap width.
+export function textCenter(r:Item):Point {
+  const {lines,step,top,inset}=textLayout(r)
+  useFont(r)
+  let width=0
+  for (const line of lines) width=Math.max(width,measure.measureText(line).width)
+  return {x:r.x+inset+width/2,y:r.y+top+step*lines.length/2}
 }
 
 // Use identical vector geometry in Konva, SVG, PNG and PDF.
@@ -79,17 +125,19 @@ function paint(out: Painter, r: Item, items:Items, showText:boolean, zoom:number
     out.path(rect(r,4),color,'#0000000d',1)
   } else if (type === 'rect') {
     out.path(rect(r,9),color,'#56526a',1.5)
-  } else at.x = x+2
+  }
   if (!r.text || !showText || zoom * fontSize(r) < 3) return
-  const lines = wrap(r)
-  lines.forEach((s,i) => out.text(s,{x:at.x,y:at.y+(i-(lines.length-1)/2)*fontSize(r)*1.3},
-    fontSize(r),type === 'text' ? color : ink, type === 'text' || type === 'frame'))
+  const {lines,step,top,inset,left} = textLayout(r)
+  if (type !== 'connector') at = {x:left ? x+inset : x+w/2,y:y+top+step/2}
+  lines.forEach((s,i) => out.text(s,{x:at.x,y:at.y+i*step},
+    fontSize(r),type === 'text' ? color : ink,left))
 }
 
 function canvasPainter(ctx:CanvasRenderingContext2D): Painter {
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  ctx.textBaseline = 'middle'
+  ctx.textBaseline = 'alphabetic'
+  const offsets = new Map<number,number>()
   return {
     path(d,color,stroke,width=1) {
       const p = new Path2D(d)
@@ -107,7 +155,13 @@ function canvasPainter(ctx:CanvasRenderingContext2D): Painter {
       ctx.fillStyle = color
       ctx.textAlign = left ? 'left' : 'center'
       ctx.font = '500 '+size+'px '+font
-      ctx.fillText(s,p.x,p.y)
+      // DOM line boxes center the font's ascent and descent, whereas the
+      // canvas "middle" baseline centers the em square.
+      if (!offsets.has(size)) {
+        const metrics = ctx.measureText('Hg')
+        offsets.set(size,(metrics.fontBoundingBoxAscent-metrics.fontBoundingBoxDescent)/2)
+      }
+      ctx.fillText(s,p.x,p.y+offsets.get(size)!)
     },
   }
 }

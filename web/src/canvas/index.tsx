@@ -4,16 +4,16 @@ import {
 } from 'react'
 import { Stage, Layer, Shape } from 'react-konva'
 import {
-  ArrowUpRight, Circle, Copy, Frame, Hand, Maximize, MessageCircle, Minus, MousePointer2, Pencil,
+  ArrowUpRight, Circle, Copy, Frame, Hand, Lock, LockOpen, Maximize, MessageCircle, Minus, MousePointer2, Pencil,
   Plus, Redo2, Square, StickyNote, Trash2, Type, Undo2, type LucideIcon
 } from 'lucide-react'
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 import {
-  bounds, box, center, delta, duplicate, extent, frameContents, hit, insert, line,
+  bounds, box, center, commentAnchor, connectorTarget, delta, duplicate, extent, frameContents, hit, insert, line,
   makeItem, ordered, overlaps, sizes, template, type Box, type Camera, type Item, type Items, type Kind, type Point,
 } from './model'
-import { accent, exportBoard, fill, fontSize, handles, render, type Format } from './render'
+import { accent, exportBoard, fill, fitText, fontSize, handles, render, textCenter, type Format } from './render'
 import { PeerCursors, TextEdit, useHistory, useItems } from './shared'
 import './canvas.css'
 
@@ -68,6 +68,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   const [size,setSize] = useState({x:800,y:600})
   const [cam,setCam] = useState<Camera>({x:92,y:100,zoom:1})
   const [tool,setTool] = useState<Tool>('select')
+  const [locked,setLocked] = useState(false)
   const [space,setSpace] = useState(false)
   const [selected,select] = useState<string[]>([])
   const [editing,edit] = useState<string>()
@@ -78,6 +79,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   const cursorTime = useRef(0)
   const clipboard = useRef<Item[]>([])
   const [hover,setHover] = useState('')
+  const [snap,setSnap] = useState<string>()
   const [hint,showHint] = useState(true)
   const base = useMemo(()=>ordered(items),[items])
   const view = useMemo(()=>{
@@ -107,14 +109,19 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     observer.observe(el)
     const wheel = (e:WheelEvent) => {
       // Keep native scrolling in the text editor and tool popovers.
-      if (e.target instanceof Element && e.target.closest('textarea,input,select,button,[role="toolbar"]')) return
+      if (!e.ctrlKey && e.target instanceof Element && e.target.closest('textarea,input,select,button,[role="toolbar"]')) return
       e.preventDefault()
       const r = el.getBoundingClientRect()
       const pos = {x:e.clientX-r.left,y:e.clientY-r.top}
-      if (e.shiftKey || (!e.ctrlKey && Math.abs(e.deltaX)>1)) {
-        setCam(c=>({...c,x:c.x-(e.deltaX||e.deltaY),y:c.y-(e.shiftKey?0:e.deltaY)}))
+      // Pinch arrives as Ctrl+wheel. Pixel deltas can come from either a
+      // trackpad or a mouse, so never infer zoom from a vertical axis alone.
+      const unit = e.deltaMode===1 ? 32 : e.deltaMode===2 ? el.clientHeight : 1
+      if (!e.ctrlKey && (e.deltaMode===0 || e.shiftKey || e.deltaX)) {
+        const dx = e.shiftKey ? e.deltaX || e.deltaY : e.deltaX
+        const dy = e.shiftKey ? 0 : e.deltaY
+        setCam(c=>({...c,x:c.x-dx*unit,y:c.y-dy*unit}))
       } else {
-        const dy = Math.max(-150,Math.min(150,e.deltaY*(e.deltaMode===1?32:1)))
+        const dy = Math.max(-150,Math.min(150,e.deltaY*unit))
         setCam(c=>at(world(pos,c),pos,limit(c.zoom*Math.exp(-dy*(e.ctrlKey?.009:.002)))))
       }
     }
@@ -140,13 +147,13 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       else if (r.get(k) !== v) r.set(k,v)
     }
   }
-  function add(list:Item[]) {
+  function add(list:Item[],repeat=false) {
     if (!canEdit) return
     // Concurrent insertions can tie and are consistently ordered by id.
     let order = base.reduce((max,r)=>Math.max(max,r.stackOrder ?? 0),0)
     commit(()=>list.forEach(r=>insert(store,{...r,stackOrder:++order})))
     select(list.map(r=>r.id))
-    setTool('select')
+    if (!repeat) setTool('select')
   }
   function fit(list=base) {
     if (!list.length) { setCam({x:92,y:100,zoom:1}); return }
@@ -171,7 +178,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     select([])
   }
   function copy() {
-    clipboard.current = pick(frameContents(selected,items),items)
+    clipboard.current = pick(frameContents(selected,items,textCenter),items)
   }
   function paste() {
     if (!clipboard.current.length) return
@@ -181,6 +188,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   function zoomTo(zoom:number) { setCam(at(world(middle,cam),middle,limit(zoom))) }
   function activate(t:Tool) {
     if (!allowed(t)) return
+    setSnap(undefined)
+    if (t==='select') setLocked(false)
     setTool(t)
     if (t !== 'select') select([])
     if (t !== 'select' && t !== 'pan') showHint(false)
@@ -216,10 +225,9 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     const r = host.current!.getBoundingClientRect()
     return {x:e.clientX-r.left,y:e.clientY-r.top}
   }
-  function objectAt(p:Point, target=false, avoid?:string) {
+  function objectAt(p:Point) {
     for (let i=base.length-1;i>=0;i--) {
       const r = base[i]
-      if (target && (r.type==='connector' || r.type==='frame' || r.id===avoid)) continue
       if (hit(r,p,items,z)) return r
     }
   }
@@ -228,6 +236,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
   }
   function down(e:Pointer<HTMLDivElement>) {
     if (e.button>1) return
+    if (e.button===1) e.preventDefault()
     if (editing) finishEdit()
     e.currentTarget.focus({preventScroll:true})
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -235,6 +244,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     const p = world(pos,cam)
     pointers.current.set(e.pointerId,pos)
     if (pointers.current.size>=2) {
+      setSnap(undefined)
       const {distance,mid} = pair(pointers.current)
       gesture.current = {mode:'pinch',camera:cam,start:world(mid,cam),distance}
       preview([])
@@ -251,7 +261,9 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       return
     }
     if (tool!=='select' && canEdit) {
-      const item = makeItem(tool,p.x,p.y,tool==='connector'?{from:objectAt(p,true)?.id}:{})
+      const from=tool==='connector' ? connectorTarget(base,p,z)?.id : undefined
+      setSnap(from)
+      const item = makeItem(tool,p.x,p.y,from?{from}:{})
       gesture.current = {mode:'insert',start:p,item}
       return
     }
@@ -269,7 +281,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     const ids = e.shiftKey ? (already ? selected.filter(id=>id!==r.id) : [...selected,r.id]) : already ? selected : [r.id]
     select(ids)
     if (canEdit && ids.includes(r.id)) {
-      gesture.current = {mode:'move',start:p,original:pick(frameContents(ids,items),items)}
+      gesture.current = {mode:'move',start:p,original:pick(frameContents(ids,items,textCenter),items)}
     }
   }
 
@@ -283,8 +295,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
         const r = g.original
         if (r.type==='connector') {
           const [a,b] = line(r,items)
-          if (g.index===0) return [{...r,x:p.x,y:p.y,w:b.x-p.x,h:b.y-p.y,from:objectAt(p,true,r.to)?.id}]
-          return [{...r,x:a.x,y:a.y,w:p.x-a.x,h:p.y-a.y,to:objectAt(p,true,r.from)?.id}]
+          if (g.index===0) return [{...r,x:p.x,y:p.y,w:b.x-p.x,h:b.y-p.y,from:connectorTarget(base,p,z,r.to)?.id}]
+          return [{...r,x:a.x,y:a.y,w:p.x-a.x,h:p.y-a.y,to:connectorTarget(base,p,z,r.from)?.id}]
         }
         const anchor = handles(r,items)[(g.index+2)%4]
         const shape = box(anchor,p)
@@ -293,14 +305,19 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       case 'insert': {
         const r = g.item
         if (r.type==='connector') {
-          return [{...r,w:dragged?d.x:160,h:dragged?d.y:0,to:dragged?objectAt(p,true,r.from)?.id:undefined}]
+          return [{...r,w:dragged?d.x:160,h:dragged?d.y:0,to:dragged?connectorTarget(base,p,z,r.from)?.id:undefined}]
         }
         if (!dragged) {
+          if (r.type==='text') {
+            const label = {...r,autoWidth:true}
+            return [{...label,...fitText(label)}]
+          }
           const [w,h] = sizes[r.type]
           return [{...r,x:g.start.x-w/2,y:g.start.y-h/2}]
         }
         const b = box(g.start,p)
-        return [{...r,...b,w:Math.max(b.w,40),h:Math.max(b.h,34)}]
+        const shape = {...r,...b,w:Math.max(b.w,40),h:Math.max(b.h,34)}
+        return [r.type==='text' ? {...shape,autoWidth:false} : shape]
       }
       default:return []
     }
@@ -316,6 +333,10 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId,pos)
     const g = gesture.current
     if (!g) {
+      if (tool==='connector') {
+        setSnap(connectorTarget(base,p,z)?.id)
+        return
+      }
       const idx = handleAt(p)
       setHover(idx>=0 ? (idx%2?'nesw-resize':'nwse-resize') : objectAt(p) ? 'move' : '')
     } else if (g.mode==='pan') {
@@ -333,6 +354,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
 
   function cancel() {
     gesture.current=null
+    setSnap(undefined)
     preview([])
     setMarquee(undefined)
   }
@@ -349,13 +371,15 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     if (!canEdit) return
     const changes = draft(g,p)
     if (g.mode==='insert') {
-      add(changes)
+      add(changes,locked)
       if (['sticky','text'].includes(g.item.type)) beginEdit(changes[0])
     } else if (g.mode==='move') {
       commit(()=>changes.forEach(({id,x,y},i)=>change(id,{x,y},g.original[i])))
     } else if (g.mode==='resize' && dist(g.start,p)*z>1) {
       const {id,x,y,w,h,from,to,type} = changes[0]
-      commit(()=>change(id,type==='connector'?{x,y,w,h,from,to}:{x,y,w,h},g.original))
+      const patch = type==='connector' ? {x,y,w,h,from,to} : type==='text'
+        ? {x,y,w,h:fitText({...changes[0],autoWidth:false}).h,autoWidth:false} : {x,y,w,h}
+      commit(()=>change(id,patch,g.original))
     }
   }
 
@@ -400,17 +424,26 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     }
   })
 
-  function style(ids:string[],patch:Partial<Item>) { commit(()=>ids.forEach(id=>change(id,patch))) }
+  function style(ids:string[],patch:Partial<Item>) {
+    commit(()=>ids.forEach(id=>{
+      const r = items.get(id)
+      change(id,r?.type==='text' && patch.fontSize
+        ? {...patch,autoWidth:!!r.autoWidth,...fitText({...r,...patch})} : patch)
+    }))
+  }
   const pitch = 24*z*Math.pow(2,Math.ceil(Math.log2(13/(24*z))))
   const cursor = tool==='pan'||space ? 'grab' : tool==='text' ? 'text' : tool!=='select' ? 'crosshair' : hover || 'default'
   const screenBox = (r:Box)=>({left:cam.x+z*r.x,top:cam.y+z*r.y,width:z*r.w,height:z*r.h})
+  const wire = ghosts.length===1 && ghosts[0].type==='connector' && gesture.current?.mode!=='move'
+    ? ghosts[0] : undefined
+  const targets = wire ? [wire.from,wire.to] : [snap]
   const actionColors = first && ['text','connector'].includes(first.type)?inks:fills
 
   return <div className="mc-root" ref={host} style={{backgroundSize:pitch+'px '+pitch+'px',backgroundPosition:cam.x+'px '+cam.y+'px'}}>
     <div className="mc-input" tabIndex={0} role="application" aria-label="Whiteboard" style={{cursor}}
       onPointerDown={down} onPointerMove={move} onPointerUp={up}
       onPointerCancel={e=>{pointers.current.delete(e.pointerId);cancel()}}
-      onPointerLeave={()=>awareness.setLocalStateField('cursor',null)}
+      onPointerLeave={()=>{setSnap(undefined);awareness.setLocalStateField('cursor',null)}}
       onDoubleClick={e=>{
         const r = host.current!.getBoundingClientRect()
         const p = world({x:e.clientX-r.left,y:e.clientY-r.top},cam)
@@ -432,7 +465,14 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       </Stage>
     </div>
 
-    {active.map(r=><div className="mc-outline" data-object-id={r.id} key={r.id} style={screenBox(bounds(r,view))}/>)}
+    {targets.map(id=>{
+      const r=id && view.get(id)
+      if (!r) return null
+      return <div key={id} className="mc-snap" data-target={id}
+        style={{...screenBox(r),borderRadius:r.type==='ellipse'?'50%':r.type==='rect'?9*z:4*z}}/>
+    })}
+    {active.map(r=>r.id===editing && r.type!=='text' ? null :
+      <div className="mc-outline" data-object-id={r.id} key={r.id} style={screenBox(bounds(r,view))}/>)}
     {single && canEdit && !editing && handles(single,view).map((p,i)=>{
       const {x,y} = screen(p,cam)
       return <div key={i} className="mc-handle" style={{left:x,top:y}}/>
@@ -441,13 +481,14 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     {Object.entries(comments).map(([id,count])=>{
       const r = view.get(id)
       if (!r || count<1) return null
-      const b = bounds(r,view)
-      const p = screen({x:b.x+b.w,y:b.y},cam)
-      return <button className="mc-pin" key={id} title="Open comments" style={{left:p.x-8,top:p.y-26}}
-        onClick={()=>{select([id]);onComment(id)}}>{count}</button>
+      const p = screen(commentAnchor(r,view),cam)
+      return <button className="mc-pin" key={id} title="Open comments"
+        aria-label={'Open comments ('+count+')'} style={{left:p.x-2,top:p.y-28}}
+        onClick={()=>{select([id]);onComment(id)}}>{count>99?'99+':count}</button>
     })}
     <PeerCursors awareness={awareness} cam={cam}/>
-    {textItem && <TextEdit key={textItem.id} store={store} item={textItem} cam={cam} finish={finishEdit} undo={undo} redo={redo}/>}
+    {textItem && <TextEdit key={textItem.id} store={store} item={textItem} cam={cam} finish={finishEdit}
+      exitDrawing={()=>activate('select')} undo={undo} redo={redo}/>}
 
     <div className="mc-tools mc-float" role="toolbar" aria-label="Drawing tools">
       {tools.filter(([id])=>allowed(id)).map(([id,Icon,label,key])=>
@@ -455,6 +496,11 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
           data-tip={label+'  ·  '+key} onClick={()=>activate(id)}>
           <Icon size={20} strokeWidth={1.85} fill={tool===id && id==='select' ? accent : 'none'}/>
         </button>)}
+      {canEdit && <button type="button" aria-label="Keep drawing tool active" aria-pressed={locked}
+        data-tip={locked ? 'Unlock · Select after drawing' : 'Lock · Keep drawing with this tool'}
+        onClick={()=>setLocked(value=>!value)}>
+        {locked ? <Lock size={17}/> : <LockOpen size={17}/>}
+      </button>}
     </div>
 
     {active.length>0 && !editing && (canEdit || canComment) && <div className="mc-actions mc-float" role="toolbar" aria-label="Object actions">

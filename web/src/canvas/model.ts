@@ -9,6 +9,7 @@ export type Item = Box & {
   text: string
   color?: string
   fontSize?: number
+  autoWidth?: boolean
   stackOrder?: number
   frameId?: string
   from?: string
@@ -84,12 +85,24 @@ export function box(a: Point, b: Point): Box {
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x-b.x), h: Math.abs(a.y-b.y) }
 }
 
+function corner(r:Item) {
+  return Math.min(Math.abs(r.w)/2,Math.abs(r.h)/2,r.type==='rect'?9:r.type==='sticky'?4:0)
+}
 function anchor(r: Item, toward: Point): Point {
   const c = center(r)
   const { x, y } = delta(toward, c)
   const dx = 2*x / Math.max(1,r.w), dy = 2*y / Math.max(1,r.h)
   const scale = r.type === 'ellipse' ? Math.hypot(dx,dy) : Math.max(Math.abs(dx),Math.abs(dy))
-  return scale ? { x: c.x + x / scale, y: c.y + y / scale } : c
+  if (!scale) return c
+  const radius=corner(r)
+  const cx=r.w/2-radius, cy=r.h/2-radius
+  if (radius && Math.abs(x/scale)>cx && Math.abs(y/scale)>cy) {
+    // The ray crosses a rounded corner. Intersect its quarter circle.
+    const length=Math.hypot(x,y), u=Math.abs(x)/length, v=Math.abs(y)/length
+    const distance=cx*u+cy*v+Math.sqrt(Math.max(0,radius**2-(cx*v-cy*u)**2))
+    return {x:c.x+x/length*distance,y:c.y+y/length*distance}
+  }
+  return { x: c.x + x / scale, y: c.y + y / scale }
 }
 
 // Loose ends use absolute coordinates, attached ends intersect the live outline.
@@ -97,6 +110,52 @@ export function line(r: Item, items: Items): [Point, Point] {
   const a = r.from ? items.get(r.from) : undefined
   const b = r.to ? items.get(r.to) : undefined
   return [a ? anchor(a,b ? center(b) : end(r)) : r, b ? anchor(b,a ? center(a) : r) : end(r)]
+}
+
+export function commentAnchor(r:Item, items:Items):Point {
+  if (r.type==='connector') return center(bounds(r,items))
+  if (r.type==='ellipse') {
+    // The 45-degree point on the ellipse, rather than the empty box corner.
+    const offset = Math.SQRT1_2 / 2
+    return {x:r.x+r.w*(.5+offset),y:r.y+r.h*(.5-offset)}
+  }
+  return {x:r.x+r.w,y:r.y}
+}
+
+// Distance to the filled shape. Use the ellipse's closest point for snapping:
+// extending its radii by a fixed amount would miss very flat ellipses.
+function shapeDistance(r:Item,p:Point) {
+  const a=Math.abs(r.w)/2, b=Math.abs(r.h)/2
+  const x=Math.abs(p.x-r.x-r.w/2), y=Math.abs(p.y-r.y-r.h/2)
+  if (r.type!=='ellipse' || !a || !b) {
+    const radius=corner(r)
+    return Math.max(0,Math.hypot(Math.max(0,x-a+radius),Math.max(0,y-b+radius))-radius)
+  }
+  if (Math.hypot(x/a,y/b)<=1) return 0
+  // The normal through the closest point passes through the pointer.
+  // Solve for the non-negative offset along that normal by bisection.
+  let low=0, high=Math.hypot(a*x,b*y)
+  for (let i=0;i<32;i++) {
+    const t=(low+high)/2
+    if (Math.hypot(a*x/(a*a+t),b*y/(b*b+t))>1) low=t
+    else high=t
+  }
+  return Math.hypot(x*high/(a*a+high),y*high/(b*b+high))
+}
+
+export function connectorTarget(list:Item[],p:Point,zoom:number,avoid?:string) {
+  let best:Item|undefined, distance=16/zoom
+  for (let i=list.length-1;i>=0;i--) {
+    const r=list[i]
+    if (r.id===avoid || r.type==='connector' || r.type==='frame' || !contains(r,p,distance)) continue
+    const d=shapeDistance(r,p)
+    if (!d) return r
+    if (d<distance || (!best && d<=distance+1e-6)) {
+      best=r
+      distance=d
+    }
+  }
+  return best
 }
 
 export function bounds(r: Item, items: Items): Box {
@@ -137,13 +196,15 @@ export function ordered(items: Items): Item[] {
     || (a.id < b.id ? -1 : a.id === b.id ? 0 : 1))
 }
 
-export function frameContents(ids: string[], items: Items) {
+export function frameContents(ids: string[], items: Items, textCenter:(item:Item)=>Point) {
   const all = new Set(ids)
   for (const id of ids) {
     const f = items.get(id)
     if (f?.type !== 'frame') continue
     for (const child of items.values()) {
-      if (child.type !== 'frame' && contains(f,center(bounds(child,items)))) all.add(child.id)
+      if (child.type === 'frame') continue
+      const point=child.type==='text' && child.text ? textCenter(child) : center(bounds(child,items))
+      if (contains(f,point)) all.add(child.id)
     }
   }
   return [...all]

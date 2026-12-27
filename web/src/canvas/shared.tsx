@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as Y from 'yjs'
 import type { Awareness } from 'y-protocols/awareness'
-import { plainText, replaceText, textLimit } from './model'
+import { plainText, replaceText, sizes, textLimit } from './model'
 import type { Camera, Item, Items, Store } from './model'
-import { fill, font, fontSize } from './render'
+import { fill, fitText, font, fontSize, ink, textLayout } from './render'
 
 export function useItems(store:Store) {
   const [items,setItems] = useState<Items>(() => new Map())
@@ -11,8 +11,16 @@ export function useItems(store:Store) {
     const map:Items = new Map()
     const refresh = (id:string) => {
       const value = store.get(id)
-      if (value instanceof Y.Map) map.set(id,{...value.toJSON(),id} as Item)
-      else map.delete(id)
+      if (!(value instanceof Y.Map)) { map.delete(id); return }
+      const item = {...value.toJSON(),id} as Item
+      // Older click-created labels used a fixed 248x56 box. Fit those in the
+      // view without writing into a shared document merely by opening it.
+      if (item.type==='text' && item.autoWidth===undefined && item.stackOrder!==undefined &&
+          item.w===sizes.text[0] && item.h===sizes.text[1]) {
+        item.autoWidth=true
+        Object.assign(item,fitText(item))
+      }
+      map.set(id,item)
     }
     store.forEach((_,id) => refresh(id))
     setItems(new Map(map))
@@ -63,8 +71,8 @@ export function PeerCursors({ awareness, cam }:{awareness:Awareness; cam:Camera}
 }
 
 // Keep the browser selection stable when another writer inserts before it.
-export function TextEdit({store,item,cam,finish,undo,redo}:{
-  store:Store; item:Item; cam:Camera; finish:()=>void; undo:()=>void; redo:()=>void
+export function TextEdit({store,item,cam,finish,exitDrawing,undo,redo}:{
+  store:Store; item:Item; cam:Camera; finish:()=>void; exitDrawing:()=>void; undo:()=>void; redo:()=>void
 }) {
   const ref = useRef<HTMLTextAreaElement>(null)
   const obj = store.get(item.id)
@@ -97,13 +105,15 @@ export function TextEdit({store,item,cam,finish,undo,redo}:{
   },[text])
   const {x,y,zoom} = cam
   const frame = item.type === 'frame'
-  const size = Math.max(12,fontSize(item)*zoom)
+  const {left,inset,width,step,top} = textLayout(item)
+  const size = fontSize(item)
   return <textarea ref={ref} className="mc-editor" aria-label="Edit text" defaultValue={item.text} maxLength={textLimit}
     style={{
-      left:x + item.x*zoom, top:y + (item.y - (frame ? 28 : 0))*zoom,
-      width:Math.max(100,item.w*zoom),height:Math.max(40,frame ? 34 : item.h*zoom),
-      textAlign:frame || item.type === 'text' ? 'left' : 'center',
-      fontFamily:font,fontSize:size,background:item.type === 'sticky'?fill(item):'#fff',
+      left:x+(item.x+inset)*zoom, top:y+(item.y+top)*zoom,
+      width,height:frame ? Math.ceil(step) : Math.max(Math.ceil(step),item.h-top),
+      transform:'scale('+zoom+')', textAlign:left?'left':'center',
+      fontFamily:font,fontSize:size,lineHeight:step+'px',
+      color:item.type==='text'?fill(item):ink,
     }}
     onChange={e=>{
       const next = plainText(e.currentTarget.value)
@@ -111,12 +121,19 @@ export function TextEdit({store,item,cam,finish,undo,redo}:{
       store.doc?.transact(() => {
         if (text instanceof Y.Text) replaceText(text,next)
         else obj?.set('text',new Y.Text(next))
+        if (obj && item.type==='text') {
+          const {w,h} = fitText({...item,text:next})
+          if (item.autoWidth && !obj.has('autoWidth')) obj.set('autoWidth',true)
+          if (item.autoWidth && w!==obj.get('w')) obj.set('w',w)
+          if (h!==obj.get('h')) obj.set('h',h)
+        }
       })
     }}
     onKeyDown={e=>{
       e.stopPropagation()
       if (e.key === 'Escape' || (e.key === 'Enter' && (!e.shiftKey || frame))) {
         e.preventDefault()
+        if (e.key==='Escape') exitDrawing()
         finish()
       }
       if ((e.metaKey || e.ctrlKey) && ['z','y'].includes(e.key.toLowerCase())) {

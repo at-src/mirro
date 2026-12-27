@@ -6,6 +6,13 @@ A collaborative whiteboard for retrospectives, diagrams and planning. Create a b
 
 ![A retrospective with four editable frames](docs/retro.png)
 
+## Canvas controls
+
+- Pan with a two-finger scroll, the hand tool, Space + drag, or the middle mouse button. Pinch or use Ctrl + scroll to zoom around the pointer. A wheel that reports discrete lines zooms, while pixel-based scrolling pans.
+- Click the lock in the drawing toolbar to keep placing objects with the same tool. Press Escape or choose Select to exit.
+- Click with the text tool for an automatically sized label. Drag to give it a fixed wrapping width. Use Shift + Enter for a new line and Enter to finish.
+- Start or end a connector on a shape or within 16 screen pixels of its edge. A purple outline previews the attachment. Drag an existing endpoint to attach it to a different shape or move it into empty space to detach it.
+
 ## Run with Docker Compose
 
 Use Docker with the Compose plugin. Copy `.env.example` to `.env`. Generate independent URL-safe values for POSTGRES_PASSWORD, INTERNAL_SECRET and JWT_SECRET (at least 32 characters each). Run `openssl rand -hex 32` three times or use an equivalent local password generator. Set ENABLE_EVAL=true for a dedicated assessment environment only. Keep secrets outside Git.
@@ -103,13 +110,15 @@ npm --prefix realtime test
 cd web
 node tests/live.mjs
 node tests/product.mjs
+node tests/connectors.mjs
 node src/canvas/tests/run.mjs
 node tests/benchmark.mjs
 ```
 
 - Set BASE_URL to a disposable origin, then run `node tests/blackbox.mjs` from web/ for the public HTTP and WebSocket checks. For split hosting, set WS_ORIGIN to the trusted `wss://` gateway from the Vercel configuration, without the `/ws` path. Ten distinct account credentials exercise the REST and CRDT paths.
 - live.mjs uses six Chrome contexts with distinct users. Set SIX_BROWSERS=1 for six browser processes or REPLICAS=2 against the development server to alternate between ports 4000 and 4001. It tests API edits, role restrictions, offline merge and restore.
-- product.mjs defaults to the production preview on port 4173. It registers users, shares a board, checks a mention and reply, and reloads offline.
+- product.mjs defaults to the production preview on port 4173. It checks workspace controls, edits on a new blank board before socket sync, board sharing, mentions, replies and offline reloads.
+- connectors.mjs checks snapping and reattachment on a disposable evaluation board. Two browser sessions verify movement, resize, undo, redo and reload.
 - ui-audit.mjs exercises role changes with an unsynced draft, board title reversion, recorder failure and narrow viewports. Set BASE_URL for this test. The default targets the lab gateway.
 - The two browser flows default to installed Chrome. Set BASE_URL to the intended test origin. The isolated canvas and benchmark scripts use Playwright Chromium or CHROME_PATH.
 - [Local verification record](docs/checks.md) distinguishes local tests, simulated providers and outstanding public checks.
