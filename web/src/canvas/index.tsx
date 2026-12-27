@@ -352,7 +352,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     }
   }
 
-  function draft(g:Gesture,p:Point): Item[] {
+  function draft(g:Gesture,p:Point,final=false): Item[] {
     const d = delta(p,g.start)
     const dragged = dist(p,g.start)*z>3
     switch (g.mode) {
@@ -376,6 +376,9 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       }
       case 'insert': {
         const r = g.item
+        // The first few pixels could still be a click. Only create the
+        // centered, default-sized object on release, never as a preview.
+        if (!dragged && !final) return []
         if (r.type==='connector') {
           const target=dragged ? connectorTarget(base,p,z,r.from) : undefined
           return [{...r,w:dragged?d.x:160,h:dragged?d.y:0,to:target?.id,toAngle:attachmentAngle(target,p)}]
@@ -388,8 +391,11 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
           const [w,h] = sizes[r.type]
           return [{...r,x:g.start.x-w/2,y:g.start.y-h/2}]
         }
-        const b = box(g.start,p)
-        const shape = {...r,...b,w:Math.max(b.w,40),h:Math.max(b.h,34)}
+        // Follow the pointer in either direction. Apply minimum usable
+        // dimensions on release, keeping the pressed corner anchored.
+        const w=Math.max(Math.abs(d.x),final ? 40 : 1/z)
+        const h=Math.max(Math.abs(d.y),final ? 34 : 1/z)
+        const shape = {...r,x:g.start.x-(d.x<0?w:0),y:g.start.y-(d.y<0?h:0),w,h}
         return [r.type==='text' ? {...shape,autoWidth:false} : shape]
       }
       default:return []
@@ -449,7 +455,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       select([...new Set([...g.keep,...base.filter(r=>overlaps(b,bounds(r,items))).map(r=>r.id)])])
     }
     if (!canEdit) return
-    const changes = draft(g,p)
+    const changes = draft(g,p,true)
     if (g.mode==='insert') {
       add(changes,locked)
       if (['sticky','text'].includes(g.item.type)) beginEdit(changes[0])

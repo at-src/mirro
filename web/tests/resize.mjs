@@ -69,6 +69,32 @@ try {
     await page.mouse.up();
     await expect(box).toHaveCount(0);
   }
+  // Sample the actual Konva preview before releasing the pointer.
+  async function ellipsePreview(sx,sy) {
+    const x=615,y=415;
+    async function painted(dx,dy) {
+      return surface.locator("canvas").evaluate(async (el,[px,py])=>{
+        await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+        const b=el.getBoundingClientRect();
+        return el.getContext("2d").getImageData(
+          Math.floor((px-b.left)*el.width/b.width),Math.floor((py-b.top)*el.height/b.height),1,1
+        ).data[3]>0;
+      },[x+sx*dx,y+sy*dy]);
+    }
+    await button("Ellipse").click();
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+sx,y+sy);
+    assert.equal(await painted(-10,-5),false,"No full-sized ellipse on the first pixel of motion");
+    await page.mouse.move(x+sx*8,y+sy*28);
+    assert.ok(await painted(4,14),"Narrow preview follows the drag direction");
+    assert.equal(await painted(14,14),false,"Preview respects the actual pointer width");
+    await page.mouse.move(x+sx*190,y+sy*145);
+    await page.mouse.up();
+    const b=await outline.boundingBox();
+    assert.ok(Math.abs(b.x-Math.min(x,x+sx*190))<1 && Math.abs(b.y-Math.min(y,y+sy*145))<1);
+    await clearSelection();
+  }
   for (const zoom of [.28,.5,1,2]) {
     await button("Reset zoom").click();
     if (zoom!==1) await client.send("Input.dispatchMouseEvent",{
@@ -76,6 +102,16 @@ try {
     });
     await expect(button("Reset zoom")).toHaveText(Math.round(zoom*100)+"%");
     await checkViewport();
+    await ellipsePreview(-1,-1);
+    await ellipsePreview(-1,1);
+    await ellipsePreview(1,-1);
+    await ellipsePreview(1,1);
+    await button("Ellipse").click();
+    await page.mouse.click(615,415);
+    const clicked=await outline.boundingBox();
+    assert.ok(Math.abs(clicked.width-180*zoom)<1 && Math.abs(clicked.height-136*zoom)<1);
+    await clearSelection();
+    console.log("PASS",zoom,"ellipse first frame, directional preview and click sizing");
     // Moving the caret offscreen used to scroll the entire drawing surface.
     await button("Ellipse").click();
     await drag(410,630,360,280);
