@@ -131,6 +131,15 @@ def test_pipeline(server):
             assert server.post(base + "/ai/undo", headers=viewer, json=payload).status_code == 403
             assert server.post(base + "/ai/undo", headers=editor, json=payload).is_success
             assert sorted(objects(), key=lambda o: o["x"]) == before
+            for role in ("viewer","commenter"):
+                denied = {"Authorization":"Bearer "+session[role+"_token"]}
+                assert server.post(base+"/ai/redo",headers=denied,json=payload).status_code == 403
+            restored = server.post(base+"/ai/redo",headers=owner,json={**payload,"version":1})
+            assert restored.json()["undo"]["redo"] is True
+            assert len(objects()) == count
+            assert server.post(base+"/ai/undo",headers=editor,json={**payload,"version":0}).status_code == 409
+            assert server.post(base+"/ai/undo",headers=editor,json={**payload,"version":2}).is_success
+            assert sorted(objects(), key=lambda o: o["x"]) == before
 
 
 def test_workspace_deletion_clears_realtime_state(server):

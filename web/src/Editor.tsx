@@ -162,13 +162,13 @@ function Room({
   const [panel, open] = useState(thread ? "Comments" : "");
   const [selected, select] = useState<string[]>([]);
   const [preserved, highlight] = useState<string[]>([]);
-  const seenUndo = useRef(new Set<string>());
+  const seenUndo = useRef(new Map<string, number>());
   const onUndo = useCallback((result: UndoResult) => {
     // The initiating tab can receive the HTTP receipt and socket event in either order.
-    const {operation_id, kind, edited, linked} = result;
-    if (seenUndo.current.has(operation_id)) return;
-    seenUndo.current.add(operation_id);
-    let message = `AI ${kind === "cluster" ? "clustering" : kind} undone.`;
+    const {operation_id, version = 1, kind, edited, linked, redo} = result;
+    if ((seenUndo.current.get(operation_id) ?? -1) >= version) return;
+    seenUndo.current.set(operation_id, version);
+    let message = `AI ${kind === "cluster" ? "clustering" : kind} ${redo ? "restored" : "undone"}.`;
     if (edited.length) message += ` ${edited.length} manually edited ${edited.length === 1 ? "object was" : "objects were"} preserved.`;
     if (linked.length) message += ` Kept ${linked.length} connected ${linked.length === 1 ? "object" : "objects"} to preserve links.`;
     toast(message);
@@ -255,6 +255,7 @@ function Room({
       if (synced) {
         setConnecting(false);
         setReady(true);
+        if (canEdit) void refresh(prefix + "/ai");
       }
     });
     provider.on("status", ({ status }) => {
@@ -538,7 +539,7 @@ function Room({
                 selected={selected}
                 doc={session.doc}
                 onUndo={onUndo}
-                wasUndone={id => seenUndo.current.has(id)}
+                lastTransition={id => seenUndo.current.get(id) ?? 0}
                 fit={() => handle.current?.fit()}
                 comments={() => showComments("")}
               />

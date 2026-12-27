@@ -16,6 +16,7 @@ import bridge
         ("objects/o", "PATCH", httpx.ConnectTimeout, 200),
         ("ai", "POST", httpx.RemoteProtocolError, 200),
         ("ai/undo", "POST", 503, 200),
+        ("ai/redo", "POST", 503, 200),
         ("objects", "POST", httpx.ReadTimeout, 503),
         ("objects/o", "PATCH", httpx.WriteError, 503),
         ("versions", "POST", 503, 503),

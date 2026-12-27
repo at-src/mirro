@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { Pool, type PoolClient } from "pg"
 import * as Y from "yjs"
-import { objects, Fault, rebaseUndo, type Inverse, type UndoResult } from "./document.js"
+import { objects, identity, Fault, rebaseUndo, type Inverse, type ReplayPlan, type UndoResult } from "./document.js"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS rt_boards (
@@ -34,11 +34,13 @@ CREATE TABLE IF NOT EXISTS rt_ai (
   created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY(board_id, generation, operation_id)
 );
-ALTER TABLE rt_ai ADD COLUMN IF NOT EXISTS base_seq int;`
+ALTER TABLE rt_ai ADD COLUMN IF NOT EXISTS base_seq int;
+ALTER TABLE rt_ai ADD COLUMN IF NOT EXISTS version int NOT NULL DEFAULT 0;
+ALTER TABLE rt_ai ADD COLUMN IF NOT EXISTS replay jsonb;`
 
 type Revision = { generation: number; seq: number }
 type Head = Revision & { checkpoint: number }
-export type Notice = Revision & { board: string; delta?: Uint8Array; undo?: UndoResult & { operation_id: string } }
+export type Notice = Revision & { board: string; delta?: Uint8Array; undo?: UndoResult & { operation_id: string; version:number; redo?:boolean } }
 type Sink = (notice: Notice, local: boolean) => void
 type Replay = (updates: readonly Uint8Array[]) => void
 
@@ -97,17 +99,33 @@ export class Transaction {
   }
 
   async operations() {
-    const { rows } = await this.db.query(
-      "SELECT operation_id,undone FROM rt_ai WHERE board_id=$1 AND generation=$2 ORDER BY base_seq DESC NULLS LAST,created_at DESC,operation_id DESC",
+    // Return only generated content IDs, never text or historical input values.
+    const { rows } = await this.db.query(`
+      SELECT operation_id,undone,version,replay IS NOT NULL AS can_redo,
+        ARRAY(SELECT jsonb_build_object('id',e->>'id','type',e->'after'->>'type','identity',e->>'identity')
+              FROM jsonb_array_elements(inverse) e WHERE e->>'before' IS NULL
+              AND e->'after'->>'type' <> 'connector') AS generated
+      FROM rt_ai WHERE board_id=$1 AND generation=$2
+      ORDER BY base_seq DESC NULLS LAST,created_at DESC,operation_id DESC`,
       [this.board, this.generation])
-    return { operations: rows }
+    const entries=objects(this.doc)
+    type Ref = {id:string; type:string; identity:string}
+    return {operations:rows.map(({generated,...row})=>{
+      const refs:Ref[]=generated
+      const content=refs.some(o=>o.type==="text") ? refs.filter(o=>o.type==="text") : refs
+      const visible=content.filter(o=>{
+        const item=entries.get(o.id)
+        return item && (!o.identity || identity(item)===o.identity)
+      })
+      return {...row,content_ids:content.map(o=>o.id),object_ids:visible.map(o=>o.id)}
+    })}
   }
 
   async operation(id: string) {
     const { rows } = await this.db.query(
-      "SELECT inverse,undone FROM rt_ai WHERE board_id=$1 AND generation=$2 AND operation_id=$3",
+      "SELECT inverse,undone,version,replay FROM rt_ai WHERE board_id=$1 AND generation=$2 AND operation_id=$3",
       [this.board, this.generation, id])
-    return rows[0] as { inverse: Inverse[]; undone: boolean } | undefined
+    return rows[0] as { inverse: Inverse[]; undone: boolean; version:number; replay:ReplayPlan|null } | undefined
   }
 
   async record(id: string, inverse: Inverse[]) {
@@ -133,9 +151,18 @@ export class Transaction {
     }
   }
 
-  async markUndone(id: string) {
-    await this.db.query("UPDATE rt_ai SET undone=true WHERE board_id=$1 AND generation=$2 AND operation_id=$3",
-      [this.board, this.generation, id])
+  async markUndone(id: string, plan: ReplayPlan|null) {
+    await this.db.query(`UPDATE rt_ai SET undone=true, version=version+1, replay=$4
+      WHERE board_id=$1 AND generation=$2 AND operation_id=$3`,
+      [this.board, this.generation, id,plan])
+  }
+
+  async markRedone(id:string, inverse:Inverse[]) {
+    // Recreated Y.Maps have fresh identities. Keep the original AI values for
+    // survivors so a later undo never mistakes a human edit for AI output.
+    await this.db.query(`UPDATE rt_ai SET undone=false, version=version+1, replay=NULL, inverse=$4, base_seq=$5
+      WHERE board_id=$1 AND generation=$2 AND operation_id=$3`,
+      [this.board,this.generation,id,JSON.stringify(inverse),this.revision])
   }
 }
 

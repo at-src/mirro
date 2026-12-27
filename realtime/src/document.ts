@@ -112,7 +112,7 @@ export function patchObject(doc: Y.Doc, id: string, input: unknown) {
 
 // A user may delete and recreate a shape with the same external ID. The
 // nested map's Yjs ID survives snapshots but changes on replacement.
-function identity(item: Y.Map<unknown>) {
+export function identity(item: Y.Map<unknown>) {
   const id = Y.createRelativePositionFromTypeIndex(item, 0).type!
   return id.client + ":" + id.clock
 }
@@ -162,6 +162,17 @@ export type UndoResult = {
   linked: string[]
 }
 
+// Forward values for generated objects are already in the inverse. Only
+// record what undo actually removed or changed, never a board snapshot.
+type Repair = {id:string; identity:string; expected:Entry; restore:Entry}
+export type ReplayPlan = {removed:string[]; survivors:string[]; repairs:Repair[]}
+
+export function operationKind(inverse:Inverse[]): UndoResult["kind"] {
+  return inverse.some(op=>op.before) ? "cluster"
+    : inverse.some(op=>op.after.type==="connector") ? "diagram"
+    : inverse.some(op=>op.after.type==="text") ? "summary" : "edit"
+}
+
 export function undoEdit(doc: Y.Doc, inverse: Inverse[]): UndoResult {
   // An AI-created shape is removed only when unmodified. For existing shapes
   // compare fields independently so a later human edit survives a shared undo.
@@ -171,9 +182,7 @@ export function undoEdit(doc: Y.Doc, inverse: Inverse[]): UndoResult {
   const entries = objects(doc)
   // These are the three edit shapes produced by api/plans.py, including
   // jobs recorded before undo notifications existed.
-  const kind = inverse.some(op=>op.before) ? "cluster"
-    : inverse.some(op=>op.after.type==="connector") ? "diagram"
-    : inverse.some(op=>op.after.type==="text") ? "summary" : "edit"
+  const kind = operationKind(inverse)
   for (const { id, identity: original, before, after } of [...inverse].reverse()) {
     const item = entries.get(id)
     if (!item || (original && identity(item) !== original)) continue
@@ -226,6 +235,83 @@ export function undoEdit(doc: Y.Doc, inverse: Inverse[]): UndoResult {
     }
   })
   return { kind, edited:[...edited], linked:[...linked] }
+}
+
+// Called under the board lock, after later AI operations have been rebased.
+export function undoWithReplay(doc:Y.Doc, inverse:Inverse[]) {
+  const entries=objects(doc)
+  const created=new Set<string>()
+  const guards=new Map<string,Entry>()
+  for (const op of inverse) {
+    const item=entries.get(op.id)
+    if (!item || (op.identity && identity(item)!==op.identity)) continue
+    if (!op.before) created.add(op.id)
+    else {
+      const current=item.toJSON()
+      guards.set(op.id, Object.fromEntries(Object.keys(op.after).map(k=>[k,current[k]])))
+    }
+  }
+  // Undo may detach an edited summary or a new human child from an AI frame.
+  entries.forEach((item,id)=>{
+    const frame=item.get("frameId")
+    if (typeof frame==="string" && created.has(frame) && !guards.has(id))
+      guards.set(id,{frameId:frame})
+  })
+  const result=undoEdit(doc,inverse)
+  const plan:ReplayPlan={removed:[],survivors:[],repairs:[]}
+  for (const id of created) (entries.has(id) ? plan.survivors : plan.removed).push(id)
+  for (const [id,values] of guards) {
+    const item=entries.get(id)
+    if (!item) continue
+    const now=item.toJSON()
+    const expected:Entry={}, restore:Entry={}
+    for (const [key,value] of Object.entries(values)) {
+      if (value===undefined || isDeepStrictEqual(now[key],value)) continue
+      expected[key]=now[key]
+      restore[key]=value
+    }
+    if (Object.keys(restore).length) plan.repairs.push({id,identity:identity(item),expected,restore})
+  }
+  return {result,plan}
+}
+
+export function redoEdit(doc:Y.Doc, inverse:Inverse[], plan:ReplayPlan):UndoResult {
+  const entries=objects(doc)
+  const removed=new Set(plan.removed)
+  const survivors=new Set(plan.survivors)
+  const conflict=()=>new Fault(409,"The board changed after undo. Redo would overwrite newer work.")
+  const recreate=inverse.filter(op=>!op.before && removed.has(op.id))
+  // Validate the entire replay before creating anything. Identical external
+  // IDs are not sufficient when an object was deleted and recreated.
+  for (const op of inverse) {
+    if (!survivors.has(op.id)) continue
+    const item=entries.get(op.id)
+    if (!item || op.identity!==identity(item)) throw conflict()
+  }
+  for (const op of recreate) {
+    if (entries.has(op.id)) throw conflict()
+    for (const key of ["from","to","frameId"]) {
+      const ref=op.after[key]
+      if (typeof ref==="string" && !removed.has(ref) && !survivors.has(ref)) throw conflict()
+    }
+  }
+  for (const repair of plan.repairs) {
+    const item=entries.get(repair.id)
+    if (!item || identity(item)!==repair.identity) throw conflict()
+    const current=item.toJSON()
+    // JSON omits undefined. The restore keys also guard absent fields.
+    for (const key of Object.keys(repair.restore)) {
+      if (!isDeepStrictEqual(current[key],repair.expected[key])) throw conflict()
+    }
+    const frame=repair.restore.frameId
+    if (typeof frame==="string" && !removed.has(frame) && entries.get(frame)?.get("type")!=="frame") throw conflict()
+  }
+  for (const op of recreate) {
+    createObject(doc,op.after)
+    op.identity=identity(entries.get(op.id)!)
+  }
+  for (const repair of plan.repairs) setFields(entries.get(repair.id)!,repair.restore)
+  return {kind:operationKind(inverse),edited:[],linked:[]}
 }
 
 export function applyBrowserUpdate(doc: Y.Doc, update: Uint8Array) {

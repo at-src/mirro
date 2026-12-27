@@ -29,6 +29,44 @@ const seed = [
   "Make signup accessible",
 ];
 const errors = [];
+const byId = (items) => [...items].sort((a, b) => a.id.localeCompare(b.id));
+const aiButton = (page, action) =>
+  page.getByRole("button", { name: new RegExp(action + " AI edit", "i") });
+
+// Each scenario uses a fresh board and one job. Check the actual response
+// and the durable history separately, including on the non-submitting tab.
+async function checkSidebar(pages, kind, state, summaryText) {
+  const active = state === "active";
+  const undone = state === "undone" || state === "deleted-undone";
+  await Promise.all(pages.map(async p => {
+    const panel = p.locator(".panel");
+    await expect(panel.getByText("Shared AI edits")).toBeVisible();
+    if (undone) await expect(panel).toContainText("Undone", {timeout: 12000});
+    if (state === "deleted-undone") {
+      await expect(aiButton(p, "Redo")).toHaveCount(0);
+      await expect(aiButton(p, "Undo")).toHaveCount(0);
+    } else {
+      await expect(aiButton(p, undone ? "Redo" : "Undo")).toBeEnabled({timeout: 12000});
+    }
+    await expect(btn(p, "Show on board")).toHaveCount(active ? 1 : 0);
+    await expect(panel.locator(".thread b").filter({hasText:/completed/})).toHaveCount(active ? 1 : 0);
+    if (kind === "summary") {
+      const response = panel.locator(".thread p");
+      if (active) await expect(response).toHaveText(summaryText);
+      else await expect(response).toHaveCount(0);
+    }
+  }));
+}
+
+async function reloadPanels(pages) {
+  await Promise.all(pages.map(async p => {
+    await p.reload();
+    await expect(p.locator(".status")).toHaveAttribute("title", "Connected", {timeout: 30000});
+    await btn(p, "Facilitator").click();
+    await expect(p.locator(".notice, [data-preserved]")).toHaveCount(0);
+  }));
+}
+
 async function scenario(test) {
   const [kind, variant] = test.split("-");
   const session = await (
@@ -191,6 +229,10 @@ async function scenario(test) {
     const response = await jobResponse;
     assert(response.ok(), "submit HTTP " + response.status());
     const job = await response.json();
+    let extraSubmissions = 0;
+    for (const p of pages) p.on("request", r => {
+      if (r.method() === "POST" && r.url().endsWith(url + "/jobs")) extraSubmissions++;
+    });
     if (fixture && kind === "cluster") {
       assert(firstKey && firstJob);
       assert.equal(response.request().headers()["idempotency-key"], firstKey);
@@ -272,7 +314,23 @@ async function scenario(test) {
           )?.id;
     assert(subject);
     const preserved = [];
-    if (variant === "two") {
+    if (variant === "zero") {
+      // B still uses the initial camera. Focusing a generated label, node,
+      // or clustered sticky and dismissing its editor is a read-only gesture.
+      const item = current.find(o =>
+        (kind === "summary" ? o.type === "text" :
+          kind === "cluster" ? o.type === "sticky" : ["rect","ellipse"].includes(o.type)) &&
+        o.x >= 0 && o.x < 1100 && o.y >= 0 && o.y < 520);
+      assert(item, "No visible object for the focus-only check");
+      await b.locator(".mc-input").dblclick({
+        position: {x: 92 + item.x + item.w/2, y: 100 + item.y + (item.type === "text" ? 22 : item.h/2)},
+      });
+      await expect(b.locator(".mc-editor")).toHaveValue(item.text);
+      await b.keyboard.press("Escape");
+      await b.keyboard.press("Escape");
+      await expect(b.locator(".mc-editor, .mc-outline")).toHaveCount(0);
+      assert.deepEqual(byId(await read()), byId(current));
+    } else if (variant === "two") {
       const nodes = current.filter((o)=>["rect","ellipse"].includes(o.type)).sort((a,b)=>a.x-b.x);
       const [first, second] = nodes;
       const surface=await b.locator(".mc-input").boundingBox();
@@ -307,8 +365,9 @@ async function scenario(test) {
       preserved.push(subject);
     }
     await btn(b, "Facilitator").click();
-    const undo = b.getByRole("button", { name: /Undo AI edit/ }).first();
-    await undo.waitFor();
+    const initial = byId(await read());
+    const sidebar = state => checkSidebar(pages, kind, state, initial.find(o=>o.type==="text")?.text);
+    await sidebar("active");
     await a.waitForTimeout(450);
     if (variant==="two") await btn(b,"Zoom out").click();
     const camera = p=>p.locator(".mc-root").evaluate(el=>[el.style.backgroundPosition,el.style.backgroundSize,
@@ -319,7 +378,7 @@ async function scenario(test) {
       await p.exposeFunction("trackNotice",message=>notices[i].push(message));
       await p.evaluate(()=>window.addEventListener("notice",e=>window.trackNotice(e.detail)));
     }
-    await undo.click();
+    await aiButton(b,"Undo").click();
     const expected = before.length + (kind === "cluster" ? 0 : preserved.length);
     const message="AI "+(kind==="cluster"?"clustering":kind)+" undone."+
       (preserved.length===0?"":preserved.length===1?" 1 manually edited object was preserved.":" 2 manually edited objects were preserved.");
@@ -337,6 +396,7 @@ async function scenario(test) {
       assert.deepEqual(notices[i],[message]);
     }));
     await counts(expected);
+    await sidebar("undone");
     const after = await read();
     if (variant==="two") {
       assert.equal(after.find(o=>o.id===preserved[0]).x,current.find(o=>o.id===preserved[0]).x+52);
@@ -355,11 +415,69 @@ async function scenario(test) {
       );
     for (const item of before.filter(o=>!preserved.includes(o.id)))
       assert.deepEqual(after.find(o=>o.id===item.id),item);
-    await Promise.all(pages.map(p=>p.reload()));
+    await reloadPanels(pages);
     await counts(expected);
-    for (const p of pages) await expect(p.locator(".notice, [data-preserved]")).toHaveCount(0);
-    assert.deepEqual(await read(),after);
+    await sidebar("undone");
+    assert.deepEqual(byId(await read()), byId(after));
     console.log("Verified both browsers and reload:", message);
+
+    // Alternate who initiates the transition. Compare complete shapes by ID,
+    // not insertion order, which can change when a Y.Map is recreated.
+    for (const actor of [a,b]) {
+      await aiButton(actor,"Redo").click();
+      await counts(initial.length);
+      await sidebar("active");
+      assert.deepEqual(byId(await read()), initial);
+      if (actor === a) {
+        await reloadPanels(pages);
+        await sidebar("active");
+        await aiButton(a,"Undo").click();
+        await counts(expected);
+        await sidebar("undone");
+        assert.deepEqual(byId(await read()), byId(after));
+      }
+    }
+    console.log("Two shared undo/redo cycles preserved IDs, content and sidebar state");
+
+    if (variant === "zero") {
+      // Select all, then remove the original notes from the selection. Only
+      // generated frames, nodes, connectors and labels should be deleted.
+      await b.keyboard.press("Control+a");
+      await expect(b.locator(".mc-outline")).toHaveCount(initial.length);
+      for (const note of initial.filter(o => ids.includes(o.id))) {
+        await b.locator(".mc-input").click({
+          modifiers:["Shift"],
+          position:{x:92+note.x+note.w/2, y:100+note.y+note.h/2},
+        });
+      }
+      await expect(b.locator(".mc-outline")).toHaveCount(initial.length-before.length);
+      await b.keyboard.press("Delete");
+      await counts(before.length);
+      await sidebar("deleted");
+      const remaining = byId(await read());
+      assert.deepEqual(remaining.map(o => o.id), [...ids].sort((a,b)=>a.localeCompare(b)));
+      assert(remaining.every(o => !o.frameId), "Dangling reference to a deleted AI frame");
+      await reloadPanels(pages);
+      await counts(before.length);
+      await sidebar("deleted");
+      assert.deepEqual(byId(await read()), remaining);
+      // Explicit deletion takes precedence even if a stale client asks for redo.
+      await aiButton(a,"Undo").click();
+      await sidebar("deleted-undone");
+      const {operations:[op]} = await req("/ai");
+      assert.equal(op.can_redo, false);
+      assert.equal(op.undone, true);
+      const rejected = await fetch(host+url+"/ai/redo", {
+        method:"POST",
+        headers:{authorization:"Bearer "+session.editor_token, "content-type":"application/json"},
+        body:JSON.stringify({operation_id:op.operation_id,version:op.version}),
+      });
+      assert.equal(rejected.status,409);
+      await counts(before.length);
+      assert.deepEqual(byId(await read()), byId(before));
+      console.log("Manual deletion cleared the sidebar, survived reload and prevented resurrection");
+    }
+    assert.equal(extraSubmissions, 0, "Shared history actions must not submit new jobs");
   } finally {
     await Promise.all(pages.map((p) => p.close()));
   }

@@ -23,8 +23,11 @@ Node exposes the following under /internal/boards/{id}. FastAPI forwards authori
 | GET /versions/{id} | Read a checkpoint for preview |
 | POST /versions/{id}/restore | Restore a checkpoint as a new generation |
 | POST /ai | Worker only. Supply job_id, generation, create and update. Returns operation_id |
-| GET /ai | Shared operations with operation_id and undone |
-| POST /ai/undo | Reverse an operation by operation_id |
+| GET /ai | Each shared edit has operation_id, version, undone, can_redo, content_ids and object_ids. Only object_ids still present with the original identity can supply an active response. |
+| POST /ai/undo | Send operation_id and version from the history entry. Reverse the AI contribution and preserve newer edits. |
+| POST /ai/redo | Send operation_id and version. Replay the saved changes if can_redo is true. A conflicting board or stale transition returns 409. |
+
+Only editors and owners can use these history routes. A successful transition returns an `undo` receipt with the new version. Redo sets `redo: true` in that receipt. Repeating an already-applied action returns success without emitting a second receipt.
 
 WebSocket /ws/{id} takes token and generation in its query. Close code 4403 signals a permission issue. Code 4409 requires reopening the active generation. Disable cross-tab broadcast in the client to keep board generations and user identities isolated.
 

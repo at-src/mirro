@@ -27,11 +27,15 @@ Run `npm run dev` locally, or `npm run build` and `npm start` for the compiled s
 7. Restoring archives the current state, installs the chosen snapshot, increments the generation and resets the update sequence. Peers using the old generation receive code 4409 and must reconnect using the new generation. This fences stale offline updates at the server.
 8. A shared AI operation and its inverse are persisted in the same transaction as the document edit. Job IDs are unique per board generation. Undo checks each object's Yjs map identity to avoid affecting shapes recreated with a reused ID. It removes unmodified generated objects and restores each affected field only if its value still matches the AI output. This compare-by-value rule cannot distinguish a field that someone changed and subsequently returned to its original AI value. Ordinary per-user undo is managed on the client.
 
-### Shared undo feedback
+### Shared undo and redo
+
+An undo records which generated IDs it removed, which survived, and the specific fields it reverted. Redo uses those records and the saved AI output. It never queues a model request. Under the same board lock it checks identities and affected fields before applying any changes. If someone has taken a deleted ID, replaced a retained shape or changed a field redo needs, the request fails with HTTP 409. Recreated objects retain their external IDs but acquire new Yjs map identities. The next undo uses those new identities and the original AI values.
+
+The startup migration adds `rt_ai.version` and a nullable `rt_ai.replay` plan. A legacy undo has no safe record of which deletions were human, so it stays in history without redo. Completely deleted output and an older cluster already superseded by another layout also have no safe replay. A version number fences delayed requests from previous undo cycles. The sidebar checks the live generated objects to avoid displaying a deleted result.
 
 After commit, the initiating HTTP request and connected clients receive the same undo result. It lists edited objects separately from unchanged endpoints retained for a surviving connector. The server derives edits from the stored values, without attributing changes to specific users. A repeated request for an already undone job produces no second event.
 
-Clients opt in with `undoNotices=1`. WebSocket message type 4 carries a length-prefixed JSON string. Only the server can emit it. Redis relays the result alongside the revision hint, and peers receive it after reconciliation. The UI deduplicates by operation ID. Feedback is transient, so a disconnected client or an interrupted Redis subscription can miss it. The board changes still reconcile through the normal durable update path.
+Clients opt in with `undoNotices=1`. WebSocket message type 4 carries a length-prefixed JSON string. Only the server can emit it. Redis relays the result alongside the revision hint, and peers receive it after reconciliation. The UI deduplicates by operation ID and version. Feedback is transient, so a disconnected client or an interrupted Redis subscription can miss it. The board changes still reconcile through the normal durable update path.
 
 ## Failure handling and service boundaries
 

@@ -1,10 +1,57 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import * as Y from "yjs"
-import { applyBrowserUpdate, createObject, objects, patchObject, readAll, applyEdit, parseEdit, rebaseUndo, undoEdit } from "../src/document.js"
+import { applyBrowserUpdate, createObject, objects, patchObject, readAll, applyEdit, parseEdit, rebaseUndo, undoEdit, undoWithReplay, redoEdit } from "../src/document.js"
 import { load } from "../src/store.js"
 
 const sticky = { id:"abc",type:"sticky",x:1,y:2,w:180,h:160,text:"Draft" }
+
+test("Summary redo preserves a later edit, reattaches the text and refreshes only recreated identities",()=>{
+  const doc=load()
+  const inverse=doc.transact(()=>applyEdit(doc,parseEdit({job_id:"summary",generation:1,create:[
+    {...sticky,id:"frame",type:"frame"},{...sticky,type:"text",frameId:"frame"}
+  ]})))
+  const [frame,label]=inverse.map(o=>o.identity)
+  patchObject(doc,sticky.id,{w:260,h:312})
+  const {plan}=doc.transact(()=>undoWithReplay(doc,inverse))
+  patchObject(doc,sticky.id,{text:"later"})
+  const reloaded=load(Y.encodeStateAsUpdate(doc))
+  reloaded.transact(()=>redoEdit(reloaded,inverse,JSON.parse(JSON.stringify(plan))))
+  assert.notEqual(inverse[0].identity,frame)
+  assert.equal(inverse[1].identity,label)
+  const text=objects(reloaded).get(sticky.id)!
+  assert.equal(text.get("frameId"),"frame")
+  assert.equal(text.get("w"),260)
+  assert.equal(text.get("h"),312)
+  assert.equal(String(text.get("text")),"later")
+  assert.deepEqual(reloaded.transact(()=>undoWithReplay(reloaded,inverse)).result.edited,[sticky.id])
+  assert.equal(objects(reloaded).size,1)
+  assert.equal(text.has("frameId"),false)
+})
+
+test("Shared redo refuses to overwrite newer layout or a reused ID and never recreates a manual deletion",()=>{
+  const doc=load()
+  createObject(doc,sticky)
+  const inverse=doc.transact(()=>applyEdit(doc,parseEdit({job_id:"cluster",generation:1,
+    update:[{id:sticky.id,x:300,frameId:"group"}],
+    create:[{...sticky,id:"group",type:"frame"},{...sticky,id:"deleted",type:"frame"}]
+  })))
+  objects(doc).delete("deleted")
+  const {plan}=doc.transact(()=>undoWithReplay(doc,inverse))
+  const replay=()=>doc.transact(()=>redoEdit(doc,inverse,plan))
+  patchObject(doc,sticky.id,{x:401})
+  assert.throws(replay,/overwrite/)
+  assert.equal(objects(doc).has("group"),false)
+  assert.equal(objects(doc).get(sticky.id)!.get("x"),401)
+  patchObject(doc,sticky.id,{x:sticky.x,text:"keep me"})
+  createObject(doc,{...sticky,id:"group"})
+  assert.throws(replay,/overwrite/)
+  objects(doc).delete("group")
+  replay()
+  assert.equal(objects(doc).has("deleted"),false)
+  assert.equal(String(objects(doc).get(sticky.id)!.get("text")),"keep me")
+  assert.equal(objects(doc).get(sticky.id)!.get("frameId"),"group")
+})
 
 test("connector boundary positions survive sync and compaction, invalid angles are rejected", () => {
   const doc = load()

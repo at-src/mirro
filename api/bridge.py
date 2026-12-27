@@ -36,8 +36,8 @@ async def realtime(board_id: str, path: str, body=None, method="GET"):
     urls = [endpoint]
     if fallback and fallback != str(client.base_url).rstrip("/"):
         urls.append(fallback + endpoint)
-    # The realtime store deduplicates these two actions by job/operation ID.
-    replayable = method == "GET" or (method == "POST" and path in {"ai", "ai/undo"})
+    # History actions carry a version to reject stale retries across cycles.
+    replayable = method == "GET" or (method == "POST" and path in {"ai", "ai/undo", "ai/redo"})
     for index, url in enumerate(urls):
         has_fallback = index + 1 < len(urls)
         try:
@@ -130,3 +130,9 @@ async def operations(board_id: str, user_id: UserID):
 async def undo(board_id: str, body: dict, user_id: UserID):
     await authorize(board_id, user_id, EDIT)
     return await realtime(board_id, "ai/undo", body, "POST")
+
+
+@router.post("/ai/redo")
+async def redo(board_id: str, body: dict, user_id: UserID):
+    await authorize(board_id, user_id, EDIT)
+    return await realtime(board_id, "ai/redo", body, "POST")

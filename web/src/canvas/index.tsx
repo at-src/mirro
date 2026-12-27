@@ -218,6 +218,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,onl
       const ids = new Set(selected)
       for (const r of base) {
         if (ids.has(r.id) || (r.type==='connector' && (ids.has(r.from||'') || ids.has(r.to||'')))) store.delete(r.id)
+        else if (r.frameId && ids.has(r.frameId)) change(r.id,{frameId:undefined})
       }
     })
     select([])

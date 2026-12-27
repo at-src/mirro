@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type * as Y from "yjs";
 import { textLimit } from "./canvas/model";
 import {
@@ -6,6 +6,7 @@ import {
   Link2,
   MessageSquarePlus,
   Mic,
+  Redo2,
   Send,
   Sparkles,
   Square,
@@ -509,14 +510,40 @@ type Job = {
   status: string;
   progress: number;
   error?: string;
-  result?: { summary?: string };
+};
+type Operation = {
+  operation_id: string;
+  version: number;
+  undone: boolean;
+  can_redo: boolean;
+  kind: string;
+  created_at?: string;
+  object_ids: string[];
 };
 export type UndoResult = {
   operation_id: string;
+  version: number;
+  redo?: boolean;
   kind: "diagram" | "summary" | "cluster" | "edit";
   edited: string[];
   linked: string[];
 };
+
+// Job results are immutable. The editable text and presence of generated
+// objects come from the current board, including local/offline deletions.
+function useBoardResult(doc: Y.Doc, operation?: Operation) {
+  const objects = doc.getMap<Y.Map<unknown>>("objects");
+  const subscribe = useCallback((notify: () => void) => {
+    objects.observeDeep(notify);
+    return () => objects.unobserveDeep(notify);
+  }, [objects]);
+  return useSyncExternalStore(subscribe, () => {
+    if (!operation || operation.undone) return null;
+    const id = operation.object_ids?.find(id => objects.has(id));
+    if (!id) return null;
+    return operation.kind === "summary" ? String(objects.get(id)?.get("text") ?? "") : "";
+  });
+}
 export function Facilitator({
   prefix,
   selected,
@@ -524,14 +551,14 @@ export function Facilitator({
   fit,
   comments,
   onUndo,
-  wasUndone,
+  lastTransition,
 }: Base & {
   selected: string[];
   doc: Y.Doc;
   fit: () => void;
   comments: () => void;
   onUndo: (result: UndoResult) => void;
-  wasUndone: (id: string) => boolean;
+  lastTransition: (id: string) => number;
 }) {
   const path = prefix + "/jobs";
   const [prompt, set] = useState("");
@@ -543,14 +570,29 @@ export function Facilitator({
     done ? undefined : 1100,
     !!id,
   );
-  const ops = useData<{
-    operations: {
-      operation_id: string;
-      undone: boolean;
-      kind?: string;
-      created_at?: string;
-    }[];
-  }>(prefix + "/ai", 4000);
+  const ops = useData<{ operations: Operation[] }>(prefix + "/ai", 4000);
+  // A socket receipt can beat the history refresh, including in cases
+  // where all the objects survived and there was no document update.
+  const stale = (op: Operation) => lastTransition(op.operation_id) > op.version;
+  const latest = ops.data?.operations[0];
+  const summary = useBoardResult(doc, latest && !stale(latest) ? latest : undefined);
+  const [changing, setChanging] = useState(false);
+  async function toggleEdit(op: Operation) {
+    setChanging(true);
+    try {
+      const action = op.undone ? "redo" : "undo";
+      const {undo} = await api<{undo?: UndoResult}>(prefix + "/ai/" + action, {
+        operation_id: op.operation_id, version: op.version,
+      });
+      if (undo) onUndo(undo);
+      else await refresh(prefix + "/ai");
+    } catch (e) {
+      report(e);
+      await refresh(prefix + "/ai");
+    } finally {
+      setChanging(false);
+    }
+  }
   const sticky = selected.filter(
     (s) =>
       doc.getMap<Y.Map<unknown>>("objects").get(s)?.get("type") === "sticky",
@@ -566,13 +608,13 @@ export function Facilitator({
         if (submitted.current === job.id) {
           submitted.current = "";
           const timer = setTimeout(() => {
-            if (!wasUndone(job.id)) fit();
+            if (!lastTransition(job.id)) fit();
           }, 350);
           return () => clearTimeout(timer);
         }
       }
     }
-  }, [job?.status]);
+  }, [job?.id, job?.status]);
   async function run(kind: string) {
     pending(true);
     try {
@@ -603,6 +645,9 @@ export function Facilitator({
     }
   }
   const busy = sending || !!(id && !done && !error);
+  // Keep local generation progress and critiques. Completed canvas results
+  // follow shared history even when another collaborator submitted the job.
+  const local = job && (job.status !== "completed" || job.kind === "critique");
   return (
     <>
       <h3>Text to diagram</h3>
@@ -641,46 +686,44 @@ export function Facilitator({
       >
         Critique {selected.length ? "selection" : "system design"}
       </button>
-      <ErrorBox error={error || job?.error} />
-      {job && (
+      <ErrorBox error={error || job?.error || ops.error} />
+      {local && (
         <div className="thread">
           <b>
             {job.kind} · {job.status}
           </b>
           <progress value={job.progress} max="100" />
-          <p>{job.result?.summary}</p>
           {job.status === "completed" && (
-            <button
-              className="link"
-              onClick={job.kind === "critique" ? comments : fit}
-            >
-              {job.kind === "critique" ? "View comments" : "Show on board"}
-            </button>
+            <button className="link" onClick={comments}>View comments</button>
           )}
+        </div>
+      )}
+      {!busy && summary !== null && latest && (
+        <div className="thread">
+          <b>{latest.kind} · completed</b>
+          <progress value={100} max="100" />
+          {summary && <p style={{whiteSpace:"pre-wrap"}}>{summary}</p>}
+          <button className="link" onClick={fit}>Show on board</button>
         </div>
       )}
       {!!ops.data?.operations.length && <h3>Shared AI edits</h3>}
       {ops.data?.operations.map((o) => (
-        <button
-          className="outline wide"
-          key={o.operation_id}
-          disabled={o.undone}
-          onClick={() =>
-            api<{ undo?: UndoResult }>(prefix + "/ai/undo", { operation_id: o.operation_id })
-              .then(({ undo }) => {
-                if (undo) onUndo(undo);
-                else refresh(prefix + "/ai");
-              })
-              .catch(report)
-          }
-        >
-          <Undo2 />
-          {o.undone ? "Undone" : "Undo AI edit"} ·{" "}
-          {o.kind ?? o.operation_id.slice(0, 6)}
-          {o.created_at && (
-            <small>{new Date(o.created_at).toLocaleTimeString()}</small>
+        <div className="thread row" key={o.operation_id}>
+          <span>
+            {o.kind ?? o.operation_id.slice(0, 6)}
+            {o.undone && " · Undone"}
+            {o.created_at && <small>{new Date(o.created_at).toLocaleTimeString()}</small>}
+          </span>
+          {(!o.undone || o.can_redo) && (
+            <button
+              className="outline push"
+              disabled={changing || stale(o)}
+              onClick={() => toggleEdit(o)}
+            >
+              {o.undone ? <><Redo2 />Redo AI edit</> : <><Undo2 />Undo AI edit</>}
+            </button>
           )}
-        </button>
+        </div>
       ))}
     </>
   );

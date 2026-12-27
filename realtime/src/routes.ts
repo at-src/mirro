@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { z } from "zod"
 import { type Store, load, type Transaction } from "./store.js"
-import { applyEdit, createObject, Fault, identifier, objects, parseEdit, patchObject, readAll, undoEdit } from "./document.js"
+import { applyEdit, createObject, Fault, identifier, objects, parseEdit, patchObject, readAll, redoEdit, undoWithReplay } from "./document.js"
 
 async function dispatch(tx: Transaction, method: string, resource: string, id: string | undefined, action: string | undefined, body: unknown) {
   const doc = tx.doc
@@ -38,14 +38,34 @@ async function dispatch(tx: Transaction, method: string, resource: string, id: s
       }
       return { operation_id: edit.job_id }
     }
-    if (method === "POST" && id === "undo") {
-      const { operation_id } = z.object({operation_id: identifier}).parse(body)
+    if (method === "POST" && (id === "undo" || id === "redo")) {
+      const { operation_id, version } = z.object({
+        operation_id: identifier, version:z.number().int().nonnegative().optional()
+      }).parse(body)
       const op = await tx.operation(operation_id)
       if (!op) throw new Fault(404, "AI operation not found")
-      if (!op.undone) {
+      if (op.undone === (id==="undo")) return {ok:true}
+      if (version!==undefined && version!==op.version)
+        throw new Fault(409,"This shared edit changed. Refresh the history and try again.")
+      const receipt={operation_id,version:op.version+1}
+      if (id==="undo") {
+        const updates=op.inverse.filter(o=>o.before)
+        const affected=updates.map(o=>Object.keys(o.after).length)
         await tx.rebaseLater(operation_id,op.inverse)
-        tx.undo = {operation_id, ...doc.transact(() => undoEdit(doc, op.inverse))}
-        await tx.markUndone(operation_id)
+        const superseded=updates.some((o,i)=>affected[i]!==Object.keys(o.after).length)
+        const {result,plan}=doc.transact(()=>undoWithReplay(doc,op.inverse))
+        tx.undo = {...receipt,...result}
+        // No safe forward edit exists if the content was already deleted,
+        // or a later cluster took ownership of the original layout.
+        const available=new Set([...plan.removed,...plan.survivors])
+        const canReplay=!superseded && op.inverse.some(o=>available.has(o.id) &&
+          (result.kind==="summary" ? o.after.type==="text" : o.after.type!=="connector"))
+        await tx.markUndone(operation_id,canReplay ? plan : null)
+      } else {
+        const plan=op.replay
+        if (!plan) throw new Fault(409,"No safe redo is available for this edit.")
+        tx.undo = {...receipt,redo:true,...doc.transact(()=>redoEdit(doc,op.inverse,plan))}
+        await tx.markRedone(operation_id,op.inverse)
       }
       return { ok: true, undo:tx.undo }
     }
