@@ -1,4 +1,46 @@
-# Canvas load and navigation
+# Performance measurements
+
+## Submission URL, 27 December 2026
+
+These are browser observations for [Mirro](https://mirro-accio.vercel.app) at application revision `470efef`. The Vercel frontend forwards API requests to one EC2 t3.medium in Mumbai. Both realtime containers, Caddy, the Python services, PostgreSQL and Redis share the host. The client ran headless Chrome 159.0.8154.113 at 1440 by 900 on Windows, an i5-10300H with eight logical processors and 8 GiB RAM. Traffic crossed the public internet.
+
+The [benchmark](../web/tests/benchmark.mjs) creates 2,000 objects on a 50 by 40 grid, cycling through all six types. Six concurrent writers submit individual requests. It verifies every field before timing navigation. A fresh trial uses a new browser context with no local copy. A warm trial reloads that same page after the service worker is ready. The production server was left running.
+
+| Attempt | Fresh after paint (ms) | Warm after paint (ms) | Pan callbacks/s | P95 interval (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| First import, trial 1 | 1,640 | 484 | 108.2 | 14.1 |
+| First import, trial 2 | Timed out at 20 s | No sample | No sample | No sample |
+| Second import, trial 1 | 1,598 | 525 | 114.1 | 14.1 |
+| Second import, trial 2 | 959 | 376 | 126.0 | 14.0 |
+| Second import, trial 3 | 837 | 506 | 120.3 | 14.1 |
+
+The first import took 28.329 seconds without a reset. The benchmark stopped on its second fresh navigation while waiting for the 2,000-object marker. A new import took 50.551 seconds with six connection resets, all recovered by the existing retry using the same object ID. No retry conflicted. All six loads in that repeat met the two-second target. Across both attempts **four of five fresh navigations** met it. The timeout remains unexplained. Import time is separate from opening an existing board.
+
+The after-paint estimate starts at navigation and ends two animation callbacks after the first draw with the full model. Culling skips offscreen drawing. This marker can precede WebSocket readiness. Panning uses a mouse press and synthetic pointer movement for three seconds. The rate measures animation callbacks, not frames presented by the display.
+
+## Production collaboration
+
+The [black-box harness](../web/tests/blackbox.mjs) verified 150 concurrent REST creates at 80 acknowledged creates per second in this run. Ten distinct writers converged. Five offline branches merged. For 50 socket edits observed by the next peer, p50, p95 and p99 were 67.99, 80.83 and 91.20 ms. A separate six-process Chrome run compared the exported scene from each browser. These workloads do not measure maximum capacity.
+
+## Isolated restart, 27 December
+
+The local release lab on the same Windows client ran PostgreSQL and Redis inside WSL. The first lab attempt could not reach PostgreSQL from Windows immediately after the Linux restart. The supervisor now checks readiness with a database query before starting the Node processes. It does not query the test board. Timings still begin at browser navigation.
+
+The repeat restarted PostgreSQL and both replicas after 2,000 writes. The first draw took 1,557 ms and the two-frame estimate reached **2,143 ms**, above target. The next fresh estimates were 946 and 1,386 ms. Reloads took 609, 639 and 672 ms. Five of six passed. The lab reported 102.8, 99.3 and 96.1 pan callbacks/s. This measurement included a cold board cache. The public deployment stayed online throughout.
+
+At sequence 2,000 the checkpoint was 1,920 with a 420,526-byte snapshot and 80 later updates. The two Node processes reported about 62 and 60 MiB resident after loading. Process memory includes the runtime and shared pages. This sample cannot establish memory per board.
+
+## Repeat the measurement
+
+Use a disposable instance with the evaluation flag enabled. Run from the repository root after installing web dependencies. Set `CHROME_PATH` to a Chrome executable or install Playwright Chromium. The default is three fresh trials. `STRICT_LOAD=1` turns a missed target into a failing exit code.
+
+```sh
+BASE_URL=http://localhost WARM=1 node web/tests/benchmark.mjs
+```
+
+[Testing](TESTING.md) describes the separate local cold-server measurement. The results below predate the submission run. Different revisions, connection paths and hardware load make them unsuitable for a combined average.
+
+## Earlier measurements
 
 ## Vercel frontend and Mumbai backend, 27 December 2026 IST
 
@@ -33,9 +75,9 @@ The prior deployment had one HTTP 503 during an overlapping bulk import, concurr
 
 ## Earlier local benchmarks
 
-See the [latest pre-release audit](audit.md) for the subsequent cold-load misses, startup changes and measurements on the revised bundle. The results below document earlier revisions.
+See the [earlier regression record](audit.md) for the subsequent cold-load misses, startup changes and measurements on the revised bundle. The results below document earlier revisions.
 
-The benchmark opens a real board using a fresh browser context per trial. The [release lab](release.md) also measures the first board access after restarting the store and replicas. All results use local loopback networking.
+The benchmark opens a real board using a fresh browser context per trial. The [release lab](TESTING.md) also measures the first board access after restarting the store and replicas. All results use local loopback networking.
 
 ## Release stack measurements
 
@@ -84,7 +126,7 @@ The default run creates an evaluation board, four users and 2,000 objects via th
 
 Six concurrent writers post a repeating mix of stickies, rectangles, text, ellipses, connectors and frames on a 50 × 40 grid. Each object has a short label. The script verifies 2,000 unique IDs via GET before opening the board. Population time is reported separately from navigation.
 
-- **Draw** measures navigation start through authentication, application loading, WebSocket sync and the first completed Konva draw with all 2,000 objects in the client model. Viewport culling draws only visible objects at 100% zoom.
+- **Draw** measures navigation start through authentication, application loading and the first completed Konva draw with all 2,000 objects in the client model. Viewport culling draws only visible objects at 100% zoom.
 - **After paint** measures two animation frames following that draw via an in-page observer. This approximates an opportunity to paint. It does not directly measure display hardware.
 - **Pan** uses the hand tool, a real mouse press and a synthetic pointer movement on each animation frame over three seconds. The script records the average animation callback rate, the 95th percentile interval between callbacks and camera position changes. The callback rate is a responsiveness proxy, not a count of frames physically presented.
 

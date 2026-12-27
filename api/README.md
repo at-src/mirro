@@ -30,7 +30,7 @@ For a server-side report set DATABASE_URL and run `python api/deepseek.py` from 
 
 A POST to `/jobs` checks access, persists the request and active document generation, then publishes its UUID to `mirro:ai`. The worker claims one message at a time through consumer group `workers`. A PostgreSQL row lock protects each claim. The process releases that lock before waiting on the model, then rechecks access and board generation. It persists prepared edits before dispatching them to Node. A replay carries the original job UUID, allowing Node to deduplicate CRDT operations. AI critiques insert comments and mark the job completed in one SQL transaction. Shared undo runs on Node through `/ai/undo`.
 
-Attempts have a 95-second timeout and one retry for transient failures. Every 15 seconds, the worker checks pending deliveries with `XPENDING` and uses `XCLAIM` for entries idle at least 120 seconds. It also scans overdue unfinished database rows for lost dispatches. Recovery intervals are thresholds, not a guaranteed deadline, since a busy worker finishes current work before scanning. Job status and comment notifications are available through HTTP polling.
+Attempts have a 95-second timeout and one retry for transient failures. Every 15 seconds, the worker checks pending deliveries with `XPENDING` and uses `XCLAIM` for entries idle at least 120 seconds. It also scans overdue unfinished database rows for lost dispatches. Recovery intervals are thresholds, not a guaranteed deadline, since a busy worker finishes current work before scanning. The browser polls job status. Comments and notifications refresh on WebSocket hints with periodic polling as a fallback.
 
 ## Running tests
 

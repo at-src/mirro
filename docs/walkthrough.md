@@ -30,7 +30,7 @@ Remote AI transactions do not automatically enter client undo stacks. The Facili
 
 ## Minutes 15–18 · performance and verification
 
-Open [the measured benchmark](benchmark.md). Explain warm server versus fresh browser and how viewport culling limits draw work. Reproduce the six-account test with `web/tests/live.mjs`. Inspect the assertion that the server cannot see an offline change until reconnect. Explain why killing a replica on one host cannot demonstrate host-level redundancy.
+Open [the measured benchmark](PERFORMANCE.md). Explain warm server versus fresh browser and how viewport culling limits draw work. Reproduce the six-account test with `web/tests/live.mjs`. Inspect the assertion that the server cannot see an offline change until reconnect. Explain why killing a replica on one host cannot demonstrate host-level redundancy.
 
 ## Minutes 18–20 · trade-offs
 

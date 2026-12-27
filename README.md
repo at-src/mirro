@@ -1,21 +1,96 @@
 # Mirro
 
-[Open the live whiteboard](https://mirro-cyan.vercel.app) · [Deployment checks](docs/release.md) · [Performance measurements](docs/benchmark.md)
+**[Open Mirro](https://mirro-accio.vercel.app)** · [Architecture](ARCHITECTURE.md) · [Test guide](docs/TESTING.md) · [Performance](docs/PERFORMANCE.md) · [Deployment](docs/DEPLOYMENT.md)
 
-A collaborative whiteboard for retrospectives, diagrams and planning. Create a board, invite someone as an editor or commenter, and open the same board in a second browser profile. The board menu next to the title contains templates, version history and PNG, SVG and PDF exports. The facilitator can group selected stickies, generate a diagram, summarize the board or attach design feedback to individual objects.
+Mirro is a shared whiteboard for retrospectives, planning and system design. You can sketch a service, discuss a particular connection and turn the discussion into action items without leaving the board. If someone loses their connection, they can keep editing a board they have already opened.
 
-![A retrospective with four editable frames](docs/retro.png)
+The part I cared most about was what happens **after** the AI draws something. Suppose it draws a URL shortener. You move the database and a teammate renames the cache. Either editor can undo the diagram. Mirro keeps both changed nodes, explains what it kept and removes the untouched parts. Redo uses the saved operation without making another model call.
 
-## Canvas controls
+![A checkout team retrospective with eight sticky notes and four frames in the live Mirro editor](docs/retro.png)
 
-- Pan with a two-finger scroll, the hand tool, Space + drag, or the middle mouse button. Pinch or use Ctrl + scroll to zoom around the pointer. A wheel that reports discrete lines zooms, while pixel-based scrolling pans.
-- Click the lock in the drawing toolbar to keep placing objects with the same tool. Press Escape or choose Select to exit.
-- Click with the text tool for an automatically sized label. Drag to give it a fixed wrapping width. Use Shift + Enter for a new line and Enter to finish.
-- Start or end a connector within 16 screen pixels of a shape's edge to keep the chosen position as it moves or resizes. Drop near the center to let the endpoint turn toward the other object. The purple outline follows the visible text even when the label has a wider wrapping box. Drag an endpoint into empty space to detach it.
+## Try it with two people
 
-## Run with Docker Compose
+1. [Create an account](https://mirro-accio.vercel.app) and choose **Retrospective**. Give the board a name. No email verification or provider key is needed to try the hosted app.
+2. Open **Share**, choose **Editor** and open the invitation in a separate browser profile. Register a second account there. Move a note in one window and type in it from the other.
+3. Select several sticky notes and open **Facilitator** to group them. Move one of the notes, then use **Shared AI edits** in the other window. Compare this with Ctrl+Z, which tracks your own canvas edits in the current session.
+4. Use **Comment** on a note and choose a teammate from the @ menu. Their bell opens the thread on the right object. The menu beside the board title contains version history and exports.
 
-Use Docker with the Compose plugin. Copy `.env.example` to `.env`. Generate independent URL-safe values for POSTGRES_PASSWORD, INTERNAL_SECRET and JWT_SECRET (at least 32 characters each). Run `openssl rand -hex 32` three times or use an equivalent local password generator. Set ENABLE_EVAL=true for a dedicated assessment environment only. Keep secrets outside Git.
+Both screenshots on this page are captures of the hosted app with fictional workshop content.
+
+## Feature status
+
+| Area | What works | Important boundary |
+| --- | --- | --- |
+| Workspaces and boards | Accounts, workspace membership, board roles, invitations and revocation | Revoking a link prevents future joins. Remove existing members separately. |
+| Canvas | Pan, zoom, sticky notes, text, rectangles, ellipses, connectors, frames, multi-select, move, resize, copy, undo and redo | Connectors can snap to object boundaries or stay free. |
+| Collaboration | Named cursors, live drag previews, simultaneous edits, offline work and reconnect | Only committed geometry enters the document. Online access is needed for discussions and AI. |
+| History | Automatic checkpoints, named versions, preview and owner restore | Restoration starts a new generation. Older local work can be downloaded separately. |
+| Discussion | Anchored threads, replies, mentions, unread counts and mark all as read | Notifications persist in PostgreSQL. A socket hint refreshes the inbox, with polling as a fallback. |
+| Facilitator | Labelled clusters, editable diagrams, summaries with action items and shared undo/redo | A conflicting redo can be refused to protect later edits. |
+| Templates and export | Retrospective, User journey, PNG, SVG and PDF | SVG preserves vectors. PDF embeds a raster image. |
+| Bonus features | Voice to sticky, design critique as object comments, two realtime replicas with Redis Pub/Sub | Voice uses microphone access. Critique creates discussion records. Both replicas share one host. |
+
+<details>
+<summary>Canvas shortcuts and the User journey template</summary>
+
+Press **V** to select, **H** to pan, **N** for a sticky, **T** for text, **R** for a rectangle, **O** for an ellipse, **L** for a connector, **F** for a frame or **C** to comment. **0** fits the board. **Escape** leaves a drawing tool. Hold Space and drag to pan temporarily. A two-finger scroll pans. Pinch or Ctrl+scroll zooms around the pointer.
+
+Click with the text tool for a content-sized label or drag to set a wrapping width. Shift+Enter adds a line. Drag a connector endpoint near a shape to attach it, or into open space to detach it.
+
+![A seven-stage mobile booking journey built from the User journey template](docs/journey.png)
+
+</details>
+
+## Test logins and evaluation API
+
+There is no shared password. For a quick manual test, create a fresh account using **Create account** and a password of at least eight characters. For automated testing, the hosted assessment build has `ENABLE_EVAL=true`. Each session creates a separate board with four temporary role credentials. Treat them as passwords.
+
+| Request | Contract |
+| --- | --- |
+| `POST /api/eval/session` | No body required. Returns `board_id`, `owner_token`, `editor_token`, `commenter_token` and `viewer_token`. |
+| `GET /api/boards/{board_id}/objects` | Returns `{"objects":[...]}`. Each item has `id`, `type`, `x`, `y`, `w`, `h` and `text`. |
+| `POST /api/boards/{board_id}/objects` | Accepts `type`, `x`, `y`, `w`, `h` and `text`. Returns `{"id":"..."}`. |
+| `PATCH /api/boards/{board_id}/objects/{id}` | Accepts the changed fields. Connected clients see the edit. |
+
+Use `Authorization: Bearer <token>` on all object routes. Types are `sticky`, `rect`, `ellipse`, `text`, `connector` and `frame`. To open a role in an isolated browser, use `/board/{board_id}#token={role_token}` on the same host. Mirro moves the token to tab storage and clears the fragment. Keep these URLs private. [The test guide](docs/TESTING.md) includes a runnable example.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  B["React, Konva and Yjs"] <--> I[("IndexedDB")]
+  B -->|HTTPS| V["Vercel"]
+  V -->|API rewrite| G["Caddy"]
+  B <-->|WSS| G
+  G --> A["FastAPI"]
+  G <--> R["Two Node.js and Yjs replicas"]
+  A -->|Board commands| R
+  A -->|Job ID| Q["Redis Streams"]
+  Q --> W["Python worker"]
+  W -->|Validated edits| R
+  R <-->|Presence and change hints| P["Redis Pub/Sub"]
+  A --> D[("PostgreSQL")]
+  W --> D
+  R --> D
+```
+
+React and TypeScript handle the interface. Vite builds the app. Konva draws the visible area of the canvas. The browser and Node run the same Yjs document model. A note has separate fields for position, colour and text. Concurrent changes to different fields can survive together. Concurrent writes to the same scalar converge to one value. A `Y.Text` stores the label as a sequence.
+
+FastAPI handles accounts, permissions and the HTTP API. The API and worker both send canvas mutations to Node. PostgreSQL serializes commits for one board across replicas, stores incremental Yjs updates and compacts them every 128 commits. Redis carries presence and change hints. A replica that misses a hint can catch up from PostgreSQL.
+
+A separate Python worker runs AI jobs so the API can respond while a model is generating. It checks the input revision where needed, validates structured output, and sends a concrete edit to Node. Node commits the edit and its inverse together. [ARCHITECTURE.md](ARCHITECTURE.md) traces a drag, an offline edit, a restore and an AI undo through the code and data model.
+
+## Run locally
+
+Use Docker with a current Compose v2 plugin. From a fresh checkout, copy the environment template.
+
+```sh
+git clone https://github.com/at-src/mirro.git
+cd mirro
+cp .env.example .env
+```
+
+Generate three independent values with `openssl rand -hex 32` or a password manager. Put one each in `POSTGRES_PASSWORD`, `INTERNAL_SECRET` and `JWT_SECRET`. Keep provider keys empty for ordinary editing. The optional AI and speech features require server-side keys. See [all settings](.env.example) and [native setup and HTTPS deployment](docs/DEPLOYMENT.md).
 
 ```sh
 docker compose config -q
@@ -24,110 +99,41 @@ docker compose ps
 curl -fsS http://localhost/api/health
 ```
 
-Open http://localhost, create an account and choose Retrospective. Postgres, Redis and Caddy use named volumes. Run `docker compose down` to stop the stack without discarding those volumes. The gateway serves the built React app and proxies only /api and /ws. Database and internal service ports stay inside Compose.
+Open [localhost](http://localhost). The API and realtime processes initialize their own tables under PostgreSQL advisory locks. The repository uses explicit startup SQL for upgrades. There is no separate migration command. `docker compose down` stops the stack and keeps named volumes.
 
-For HTTPS on a host with a DNS name, point it at the host, allow 80 and 443, set SITE_ADDRESS to the hostname, and recreate the web service. Microphone access and service worker caching require a secure browser context such as HTTPS or localhost. Compose serves the web, HTTP API and WebSocket gateway on one origin. Both realtime replicas share one machine in this configuration.
+## Repository map
 
-### Vercel frontend
+| Path | Start here |
+| --- | --- |
+| [web/src](web/src) | Account boot, dashboard, editor, discussion and facilitator panels |
+| [web/src/canvas](web/src/canvas) | Pointer handling, geometry, Yjs bindings, rendering and export |
+| [api](api) | FastAPI, SQLAlchemy, permissions, jobs, model validation and worker |
+| [realtime/src](realtime/src) | WebSocket protocol, object validation, database transactions, history and AI inverses |
+| [tests](tests) and [web/tests](web/tests) | Disposable services, public API checks, browser flows and benchmarks |
+| [compose.yaml](compose.yaml), [Caddyfile](web/Caddyfile), [CI](.github/workflows/check.yml) | Service startup, routing and automated checks |
 
-Set the Vercel project root to `web` and use the Vite preset. Before deploying a fork, replace the API destination in `web/vercel.json` with your own HTTPS gateway. On Vercel, Vite derives the direct secure WebSocket address from that same destination. The API, realtime replicas, worker and stores continue running in Compose. Keep all provider and database secrets on the backend. The public frontend needs none of them.
+## Verification and performance
 
-The deployment uses an IP-based gateway hostname. Before releasing the address, take the frontend offline or move it to a gateway you control. After changing the gateway, redeploy the frontend and verify the evaluation routes, a board deep link and a live edit from another browser.
+The [test guide](docs/TESTING.md) covers individual suites and the isolated release run. Against a disposable evaluation instance, set `BASE_URL` and run `node web/tests/blackbox.mjs` after installing web dependencies. Split hosting also needs `WS_ORIGIN`. The test creates its own accounts and boards.
 
-### Optional provider credentials
+On 27 December, six Chrome processes edited one hosted board and checked its exported contents after synchronization. A separate ten-editor test measured **68 ms median** and **81 ms p95** for one socket edit to appear at a neighbour over 50 samples.
 
-The root `.env` contains DEEPSEEK_API_KEY for the Python worker and PASCAL_API_KEY for the transcription API. Restart services after changes. The text provider is DeepSeek Flash with thinking disabled. Speech uses Pascal's whisper-large-v3-turbo. Do not put either key in web/, use a VITE_ prefix or paste a key into a browser. See [the provider and budget guide](api/README.md) and [live provider results](docs/providers.md).
+In a completed production run, the 2,000-object board painted in **837 to 1,598 ms** in three fresh contexts and **376 to 525 ms** on reload. An earlier run timed out on its second fresh navigation. Results vary with the browser, network and server load. [Measurements and failed trials](docs/PERFORMANCE.md) explain the timing boundaries.
 
-Keep evaluation data disposable. Anyone reaching an enabled evaluation endpoint can mint board credentials. Disable it after judging. Protect the hostname, constrain provider spend and do not log socket query strings or invite links.
+## AI usage log
 
-## Run natively
+| Where | Use | How it was checked |
+| --- | --- | --- |
+| Development | I used OpenAI Codex extensively for implementation, automated tests, debugging, release scripts and documentation. I used ChatGPT and Claude for planning, review and test ideas. | I exercised the product manually and reported issues. Regression tests cover the resulting fixes, including connector geometry, shared undo and missing mention alerts. |
+| Facilitator | DeepSeek Flash returns JSON for clustering, diagrams, summaries and critiques. Thinking mode is disabled. | Pydantic checks the result. The application assigns IDs and layout, validates references and checks permission again before applying edits. |
+| Voice | PascalAI transcribes a short recording. The browser inserts its transcript as an editable sticky. | A browser test uses a known audio sample and checks the sticky in a second session. |
 
-Requires Node 22, Python 3.12, PostgreSQL and Redis. Create an empty database. Export DATABASE_URL (postgresql://...), REDIS_URL, INTERNAL_SECRET and JWT_SECRET to all relevant processes. Set REALTIME_URL=http://127.0.0.1:4000 and API_URL=http://127.0.0.1:8000. Set ENABLE_EVAL=true for the tests. Service configuration is read from process environments. Use these commands in separate terminals from the repository root after dependency installation.
+[Provider runs and token counts](docs/providers.md) · [Worker recovery and spend controls](docs/worker.md) · [Code walkthrough](docs/walkthrough.md)
 
-```sh
-python -m venv .venv
-# Activate the environment first
-python -m pip install -r api/requirements.txt
-npm --prefix realtime ci
-npm --prefix web ci
-npm --prefix realtime run build
+## Limits and next steps
 
-python -m uvicorn main:app --app-dir api --port 8000
-node realtime/dist/main.js
-PORT=4001 node realtime/dist/main.js
-python api/worker.py
-npm --prefix web run dev -- --host 127.0.0.1
-```
+The two realtime processes share a single host with storage. A host outage affects both. Browser storage eviction can discard unsynced edits. Saved versions retain complete documents, so long-lived boards need a retention policy. Provider availability, rate limits and the aggregate spending cap can stop new AI jobs. My first follow-up would be to trace slow first visits across the network, board bootstrap and first paint.
 
-On PowerShell, set the second replica port with `$env:PORT=4001` in its own terminal. Open http://127.0.0.1:5173. Use `npm --prefix web run build` and `npm --prefix web run preview -- --host 127.0.0.1` for the offline-capable production bundle on port 4173.
+## License
 
-For a single native launch after both builds, use `python dev.py` in the virtual environment instead of starting the six application processes separately. It reads `.env` and optional `.local/native.env` (local database URLs). Process environment variables have highest precedence. Restart after changing credentials. Database servers must be running before launch.
-
-## Architecture
-
-```mermaid
-flowchart TD
-  Web[React, Konva, Yjs and IndexedDB] --> Gateway[Caddy]
-  Gateway -->|HTTP| API[FastAPI]
-  Gateway -->|WebSockets| RT[Node Yjs replicas A and B]
-  API -->|internal board commands| RT
-  RT <-->|presence and sequence announcements| Redis[Redis Pub/Sub]
-  API -->|job ID| Queue[Redis Streams]
-  Queue --> Worker[Python worker]
-  Worker -->|typed board edits| RT
-  RT -->|snapshots, updates and inverses| PG[(PostgreSQL)]
-  API -->|accounts, access, threads, job status| PG
-  Worker --> PG
-```
-
-- [Realtime implementation](realtime/README.md) describes conflict behavior, write authorization, cross-replica locking, compaction, restore and undo.
-- [HTTP API](api/CONTRACT.md) and [internal contracts](CONTRACT.md) define the document and service interfaces.
-- [Walkthrough](docs/walkthrough.md) traces the code with a timed demo.
-- [Benchmark](docs/benchmark.md) describes the 2,000-object measurements and limitations.
-- [Worker recovery](docs/worker.md) covers delivery, replay, charge limits and crash handling.
-- [Release checks](docs/release.md) covers the isolated fault lab and deployment gates.
-- [Pre-release audit](docs/audit.md) maps the rubric to source files, regressions and remaining live checks.
-
-## Assessment API
-
-With ENABLE_EVAL=true, POST /api/eval/session with no body returns board_id, owner_token, editor_token, commenter_token and viewer_token. Use Authorization: Bearer followed by the appropriate token on object routes. An evaluator can open `/board/{board_id}#token={token}` in a fresh browser context. The app puts this credential in tab-scoped storage and clears the fragment. Do not distribute that URL. Use Share in the editor for normal collaboration.
-
-| Method | Path | Contract |
-|---|---|---|
-| GET | /api/boards/{board_id}/objects | Returns an objects array |
-| POST | /api/boards/{board_id}/objects | Accepts type, x, y, w, h, text and returns id |
-| PATCH | /api/boards/{board_id}/objects/{id} | Accepts changed fields |
-
-Supported types are sticky, rect, ellipse, text, connector and frame. Owners and editors may change objects. Commenters may post discussions. Viewers can read. Board restoration and membership management require ownership.
-
-## Verification
-
-Tests create data. Use disposable instances. For Python tests DATABASE_URL must end in _test. For realtime integration set TEST_DATABASE_URL and TEST_REDIS_URL separately. The full API pipeline test uses a running local Node service, a matching INTERNAL_SECRET and MIRRO_TEST_REALTIME=1. See [API test notes](api/README.md).
-
-```sh
-(cd api && python -m pytest -q)
-npm --prefix realtime test
-cd web
-node tests/live.mjs
-node tests/product.mjs
-node tests/connectors.mjs
-node tests/resize.mjs
-node tests/shortcuts.mjs
-node src/canvas/tests/run.mjs
-node tests/benchmark.mjs
-```
-
-- Set BASE_URL to a disposable origin, then run `node tests/blackbox.mjs` from web/ for the public HTTP and WebSocket checks. For split hosting, set WS_ORIGIN to the trusted `wss://` gateway from the Vercel configuration, without the `/ws` path. Ten distinct account credentials exercise the REST and CRDT paths.
-- live.mjs uses six Chrome contexts with distinct users. Set SIX_BROWSERS=1 for six browser processes or REPLICAS=2 against the development server to alternate between ports 4000 and 4001. It tests API edits, role restrictions, offline merge and restore.
-- product.mjs defaults to the production preview on port 4173. It checks workspace controls, edits on a new blank board before socket sync, board sharing, mentions, replies and offline reloads.
-- connectors.mjs checks snapping and reattachment on a disposable evaluation board. Two browser sessions verify movement, resize, undo, redo and reload.
-- resize.mjs uses a fresh evaluation board to drag every corner of five object types at 28%, 50%, 100% and 200% zoom. It also checks cursor directions, ellipse text bounds, selection position and canvas alignment after offscreen editing.
-- previews.mjs holds the editor's mouse down while a viewer follows a drawing, move and resize. It checks the object API before release, one undo per gesture, Escape and disconnect cleanup.
-- shortcuts.mjs checks toolbar focus, keyboard navigation, clipboard actions, undo and text editing on a fresh evaluation board.
-- ui-audit.mjs exercises role changes with an unsynced draft, board title reversion, recorder failure and narrow viewports. Set BASE_URL for this test. The default targets the lab gateway.
-- The two browser flows default to installed Chrome. Set BASE_URL to the intended test origin. The isolated canvas and benchmark scripts use Playwright Chromium or CHROME_PATH.
-- [Local verification record](docs/checks.md) distinguishes local tests, simulated providers and outstanding public checks.
-
-## Operational limits
-
-The initial schema is created at startup under advisory locks. Existing installations need explicit migrations for future schema changes. Comments and inbox notifications use polling. Active sockets revalidate membership periodically and check writes individually. Revoking a link prevents new joins. Separately remove existing members. See [deployment checks](docs/checks.md) before publishing.
+[MIT](LICENSE) covers Mirro’s original code. See [third-party notices](THIRD_PARTY_NOTICES.md) for libraries, fonts, icons and service terms.
