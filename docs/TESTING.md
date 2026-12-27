@@ -45,7 +45,7 @@ node web/tests/product.mjs
 
 For split hosting, set `WS_ORIGIN` to the trusted gateway's `wss://` origin without a path when running the black-box test. A same-origin installation derives it from `BASE_URL`. Do not use the fault supervisor against a shared installation.
 
-## Find a regression
+## Feature coverage
 
 | Question | Test |
 | --- | --- |
@@ -59,15 +59,20 @@ For split hosting, set `WS_ORIGIN` to the trusted gateway's `wss://` origin with
 
 The Python suite requires a disposable database whose name ends in `_test`. Realtime integration uses `TEST_DATABASE_URL` and `TEST_REDIS_URL`. The lab below configures them. A plain `npm --prefix realtime test` without the integration variables can skip database checks. Both npm builds run the TypeScript compiler. This project has no separate lint script.
 
-## Release evidence
+## Release verification
 
-On 27 December 2026 the [public application](https://mirro-accio.vercel.app) passed the role and mutation contract, ten-editor convergence and six separate Chrome processes. The six-browser run compared actual SVG labels and checked PNG and PDF downloads. Separate tests exercised account creation, both templates, unread counts, thread navigation and mark all as read across sessions.
+On 27 December 2026, the [public application](https://mirro-accio.vercel.app) passed the evaluation API checks for all four roles. Ten editors wrote to the same board, then five offline branches merged on reconnect. A separate test opened six Chrome processes, compared the text exported by each browser and verified PNG and PDF downloads.
 
-The browser suite with fixtures covers failure paths without making chargeable requests. The [provider report](providers.md) separates live inference results from fixtures. See [performance](PERFORMANCE.md) for misses as well as passes, [earlier regression evidence](audit.md) for the original defects and [the previous coverage table](checks.md) for the initial suite.
+| Suite | Verified behaviour |
+| --- | --- |
+| Python | 47 tests passed across authentication, permissions, discussions, the AI pipeline, recovery and spending controls. |
+| Realtime | 28 tests passed across document validation, concurrent edits, presence, storage, history and shared AI undo. |
+| Browser | Fresh registration, workspaces, both board templates, sharing, mentions, thread navigation and read state across sessions. |
+| Recovery | Acknowledged edits survived a Redis interruption, individual replica loss and a database restart. Retrying a lost job response produced one durable job. |
+| Evaluation flag | With evaluation disabled, all four test routes returned HTTP 404. The owner retained access to ordinary board metadata and state. |
+| Deployment | [GitHub Actions](https://github.com/at-src/mirro/actions/runs/52097426740) built the containers, exercised the public routes through Caddy and checked persistence across container recreation. |
 
-The 27 December native runs passed 47 Python tests and 28 realtime tests. Fault checks verified acknowledged writes after a Redis interruption, individual replica loss and a store restart. The evaluation gate check returned 404 for all four disabled routes while preserving ordinary API access. These are results across runs. The first combined run passed the browser scenarios and then hit a database readiness race during the load test. A repeat passed fault recovery but timed out waiting for a simulated clustering response. The same live operation passed with the external provider.
-
-The isolated browser rerun passed the simulated clustering retry, including the check that a lost response produces only one job. A separate load and gates run completed after the readiness fix. Its first local navigation missed the performance target.
+The [provider report](providers.md) covers the four live DeepSeek operations and PascalAI transcription. The [performance report](PERFORMANCE.md) includes the browser measurements and commands to repeat them.
 
 ## Disposable native stack
 

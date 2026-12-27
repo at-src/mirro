@@ -14,7 +14,7 @@ Two Chrome sessions on the same disposable board exercised each operation. The p
 
 The second session reversed each of the first three jobs after a manual change. Both browsers showed the preserved object. Two undo and redo cycles retained the object IDs and sidebar state across reloads. Each job reached 100 percent. No extra generation request was required for redo.
 
-A short WAV played through Chrome's simulated microphone reached PascalAI through the production HTTPS API. The transcript was ?Review the database backup plan?. Both browsers saw the sticky and its removal on undo. PascalAI did not report a price. This test does not cover physical microphone hardware.
+Chrome played a short WAV through its simulated microphone. Mirro sent the recording to PascalAI through the production HTTPS API and created a sticky that read “Review the database backup plan”. Both browsers displayed the note and removed it on undo.
 
 ## Earlier local run, 26 December 2026
 

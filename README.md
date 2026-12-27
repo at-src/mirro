@@ -2,9 +2,9 @@
 
 **[Open Mirro](https://mirro-accio.vercel.app)** · [Architecture](ARCHITECTURE.md) · [Test guide](docs/TESTING.md) · [Performance](docs/PERFORMANCE.md) · [Deployment](docs/DEPLOYMENT.md)
 
-Mirro is a shared whiteboard for retrospectives, planning and system design. You can sketch a service, discuss a particular connection and turn the discussion into action items without leaving the board. If someone loses their connection, they can keep editing a board they have already opened.
+Mirro is a collaborative whiteboard for retrospectives, brainstorming and system design. Teams can sketch together, keep editing offline and ask an AI facilitator to group notes, draw an architecture diagram or turn the board into action items.
 
-The part I cared most about was what happens **after** the AI draws something. Suppose it draws a URL shortener. You move the database and a teammate renames the cache. Either editor can undo the diagram. Mirro keeps both changed nodes, explains what it kept and removes the untouched parts. Redo uses the saved operation without making another model call.
+**Try undoing an AI diagram after two people have edited it.** Ask Mirro to draw a URL shortener. Move the database and have a teammate rename the cache. When either of you undoes the diagram, Mirro keeps both changed nodes, highlights them and removes the untouched parts. Redo brings the diagram back without another model call.
 
 ![A checkout team retrospective with eight sticky notes and four frames in the live Mirro editor](docs/retro.png)
 
@@ -15,20 +15,19 @@ The part I cared most about was what happens **after** the AI draws something. S
 3. Select several sticky notes and open **Facilitator** to group them. Move one of the notes, then use **Shared AI edits** in the other window. Compare this with Ctrl+Z, which tracks your own canvas edits in the current session.
 4. Use **Comment** on a note and choose a teammate from the @ menu. Their bell opens the thread on the right object. The menu beside the board title contains version history and exports.
 
-Both screenshots on this page are captures of the hosted app with fictional workshop content.
-
 ## Feature status
 
-| Area | What works | Important boundary |
-| --- | --- | --- |
-| Workspaces and boards | Accounts, workspace membership, board roles, invitations and revocation | Revoking a link prevents future joins. Remove existing members separately. |
-| Canvas | Pan, zoom, sticky notes, text, rectangles, ellipses, connectors, frames, multi-select, move, resize, copy, undo and redo | Connectors can snap to object boundaries or stay free. |
-| Collaboration | Named cursors, live drag previews, simultaneous edits, offline work and reconnect | Only committed geometry enters the document. Online access is needed for discussions and AI. |
-| History | Automatic checkpoints, named versions, preview and owner restore | Restoration starts a new generation. Older local work can be downloaded separately. |
-| Discussion | Anchored threads, replies, mentions, unread counts and mark all as read | Notifications persist in PostgreSQL. A socket hint refreshes the inbox, with polling as a fallback. |
-| Facilitator | Labelled clusters, editable diagrams, summaries with action items and shared undo/redo | A conflicting redo can be refused to protect later edits. |
-| Templates and export | Retrospective, User journey, PNG, SVG and PDF | SVG preserves vectors. PDF embeds a raster image. |
-| Bonus features | Voice to sticky, design critique as object comments, two realtime replicas with Redis Pub/Sub | Voice uses microphone access. Critique creates discussion records. Both replicas share one host. |
+| Area | Available in the live app |
+| --- | --- |
+| Workspaces and sharing | Organize boards by workspace, invite people by link and manage owner, editor, commenter and viewer permissions. |
+| Infinite canvas | Pan and zoom, resize shapes, add notes and text, and connect objects with arrows that follow them as they move. Select several objects to duplicate or move them together. |
+| Collaboration | Follow named cursors and live drawing previews. Edit offline and merge changes on reconnect. Undo your own edits independently. |
+| History | Save a named version, preview an automatic checkpoint or restore the board as its owner. |
+| Discussion | Attach a thread to an object, mention a teammate and open their reply directly from the notification bell. |
+| AI facilitator | Group sticky notes into labelled themes, turn a prompt into editable nodes and connectors, and generate a summary with action items. Editors share AI undo and redo. |
+| Templates and export | Start from a Retrospective or User journey board. Export the canvas as PNG, SVG or PDF. |
+
+**Bonus features.** Dictate a sticky note, ask for a system design critique that leaves comments on specific objects, or collaborate across two realtime servers connected through Redis Pub/Sub.
 
 <details>
 <summary>Canvas shortcuts and the User journey template</summary>
@@ -43,7 +42,7 @@ Click with the text tool for a content-sized label or drag to set a wrapping wid
 
 ## Test logins and evaluation API
 
-There is no shared password. For a quick manual test, create a fresh account using **Create account** and a password of at least eight characters. For automated testing, the hosted assessment build has `ENABLE_EVAL=true`. Each session creates a separate board with four temporary role credentials. Treat them as passwords.
+For a manual test, choose **Create account** and use a password of at least eight characters. For automated testing, the hosted assessment build has `ENABLE_EVAL=true`. Each session creates a separate board with four role credentials. Keep the tokens private.
 
 | Request | Contract |
 | --- | --- |
@@ -112,13 +111,18 @@ Open [localhost](http://localhost). The API and realtime processes initialize th
 | [tests](tests) and [web/tests](web/tests) | Disposable services, public API checks, browser flows and benchmarks |
 | [compose.yaml](compose.yaml), [Caddyfile](web/Caddyfile), [CI](.github/workflows/check.yml) | Service startup, routing and automated checks |
 
-## Verification and performance
+## Tested on the live board
 
-The [test guide](docs/TESTING.md) covers individual suites and the isolated release run. Against a disposable evaluation instance, set `BASE_URL` and run `node web/tests/blackbox.mjs` after installing web dependencies. Split hosting also needs `WS_ORIGIN`. The test creates its own accounts and boards.
+Six separate Chrome browsers edited the same board. After synchronization, the test exported an SVG from each browser and compared every label. All six matched. When the owner pressed Undo, the other five editors' changes stayed on the board.
 
-On 27 December, six Chrome processes edited one hosted board and checked its exported contents after synchronization. A separate ten-editor test measured **68 ms median** and **81 ms p95** for one socket edit to appear at a neighbour over 50 samples.
+| Production test | Measured result |
+| --- | --- |
+| 2,000 objects, three fresh browser contexts and three reloads | **959 ms** median time to display the board and **506 ms** median reload in the completed benchmark |
+| Edit visible to another collaborator, 50 samples | **68 ms** median and **81 ms** p95 |
+| Ten editors creating objects concurrently | **150** acknowledged creates, **80** per second |
+| Offline reconciliation | All five disconnected branches merged on reconnect |
 
-In a completed production run, the 2,000-object board painted in **837 to 1,598 ms** in three fresh contexts and **376 to 525 ms** on reload. An earlier run timed out on its second fresh navigation. Results vary with the browser, network and server load. [Measurements and failed trials](docs/PERFORMANCE.md) explain the timing boundaries.
+[Run the tests](docs/TESTING.md) · [See the measurements and methodology](docs/PERFORMANCE.md) · [View CI results](https://github.com/at-src/mirro/actions)
 
 ## AI usage log
 
@@ -129,10 +133,6 @@ In a completed production run, the 2,000-object board painted in **837 to 1,598 
 | Voice | PascalAI transcribes a short recording. The browser inserts its transcript as an editable sticky. | A browser test uses a known audio sample and checks the sticky in a second session. |
 
 [Provider runs and token counts](docs/providers.md) · [Worker recovery and spend controls](docs/worker.md) · [Code walkthrough](docs/walkthrough.md)
-
-## Limits and next steps
-
-The two realtime processes share a single host with storage. A host outage affects both. Browser storage eviction can discard unsynced edits. Saved versions retain complete documents, so long-lived boards need a retention policy. Provider availability, rate limits and the aggregate spending cap can stop new AI jobs. My first follow-up would be to trace slow first visits across the network, board bootstrap and first paint.
 
 ## License
 

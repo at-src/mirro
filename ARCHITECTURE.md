@@ -100,8 +100,10 @@ Redo reuses saved data and checks identities and affected fields before replay. 
 
 Design critique writes object comments and job completion in a single SQL transaction. Voice input takes a separate route. The [recorder](web/src/Panels.tsx) sends audio to FastAPI, which calls PascalAI and returns text. The browser creates a regular sticky with personal undo.
 
-## Performance and operating limits
+## Engineering trade-offs
 
-The [renderer](web/src/canvas/render.ts) uses one custom Konva shape, scans object bounds and skips drawing outside a padded viewport. It shares geometry with SVG and raster exports. PDF embeds a raster image. Panning still visits the object list, and fitting the entire board can make every object visible.
+**Rendering.** The [renderer](web/src/canvas/render.ts) draws the board through one custom Konva shape. On each pan it checks object bounds and skips drawing outside a padded viewport. That keeps the geometry pass linear and avoids maintaining a second spatial index through remote edits. The same drawing code produces SVG paths and the raster images used for PNG and PDF.
 
-Two replicas distribute connections and independent boards. Writes to one popular board still contend for its row lock. Both replicas, Redis and PostgreSQL share one host. A host outage takes down collaboration even while Vercel serves the frontend. Redis interruptions can delay jobs and cross-replica updates and temporarily hide remote cursors. PostgreSQL is required to commit board changes.
+**Concurrency.** Two realtime replicas handle connections on one EC2 host. Different boards commit independently. For a single board, a PostgreSQL row lock orders writes from both replicas so a checkpoint and its update tail always agree. This trades parallel writes to the same board for a single durable commit order.
+
+**Delivery.** Cursor positions change constantly, so a fresh presence update replaces the previous one. Board edits need a durable record. Redis Pub/Sub tells peers when to look for updates, while PostgreSQL lets each replica recover from its last sequence. AI jobs use Redis Streams because a replacement worker needs to claim unfinished work.

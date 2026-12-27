@@ -1,37 +1,35 @@
-# Twenty-minute walkthrough
+# A tour of Mirro in two browsers
 
-Keep two accounts open in separate browser profiles. Start on the board, then trace each action through the code. Use a disposable board for restore.
+Use two browser profiles and a disposable board. The same pair of users can demonstrate how access, collaboration, history and the AI facilitator fit together.
 
-## Minutes 0–3 · access
+## 1. Share a board
 
-Create a workspace and a retro board. Share it with a commenter. In `api/accounts.py`, a workspace membership supplies an inherited board grant. A board-specific grant can override it. A share link is redeemed after sign-in. Its database entry stores a hash. Removing a link prevents new redemptions. Remove an existing grant separately.
+Create a retrospective and invite the second user as a commenter. Attach a comment to a sticky note. Promote the second user to editor so both people can change the canvas.
 
-In `api/security.py`, a bearer token identifies the account. The role comes from a current database query. In `realtime/src/server.ts`, the socket authenticates through a private API, checks document writes and periodically rechecks the role. Both sync step two and update messages can carry mutations. Read-only clients can request sync and send awareness. Comments use a separate HTTP permission check.
+[FastAPI](../api/security.py) uses a signed token to identify the account and looks up its current board membership. The [socket server](../realtime/src/server.ts) checks access on connection and before accepting document changes. A commenter can post through the discussion endpoint while the server protects the canvas from writes.
 
-During a drag, the editor sends geometry alongside the cursor through Yjs awareness about every 45 ms. The server relays preview shapes only from owners and editors. Each viewer draws a translucent outline using their own camera. A selection larger than twelve shapes travels as one bounding box. The preview carries no text, creates no history entry and disappears on cancellation or disconnect. Releasing the mouse commits the final geometry in one document transaction.
+## 2. Edit the same note
 
-## Minutes 3–7 · collaboration
+Drag a note in the first browser and edit its text in the second. During the drag, the second browser sees a preview delivered through Yjs awareness. Releasing the mouse commits the final coordinates in one transaction.
 
-Draw a sticky, move it from one account and edit the text from another. Browser and Node share one Yjs document format. The top-level objects map contains one Y.Map per ID. Moving changes coordinates. Typing changes a Y.Text. Concurrent operations on separate keys survive. Concurrent assignments to one scalar converge to one deterministic value using Yjs conflict ordering. Don't promise that every competing color is preserved or that the wall-clock latest edit wins.
+The [document model](../realtime/src/document.ts) gives each object its own `Y.Map`. Movement updates coordinates and typing modifies a `Y.Text`. Both changes survive because they touch different fields. If the two editors choose different colours concurrently, Yjs resolves the competing assignments deterministically.
 
-Trace a REST POST in `api/bridge.py` through `realtime/src/routes.ts` to `document.ts`. The same document receives browser and server edits. A local editor can render optimistically before a server commit. Presence is transient. Y.UndoManager tracks local origins so a collaborator's action does not become your next ordinary undo.
+Press Ctrl+Z in the first window. The note returns to its previous position with the other editor’s text intact. The [personal undo manager](../web/src/canvas/shared.tsx) tracks local transaction origins.
 
-## Minutes 7–11 · persistence
+## 3. Disconnect and restore
 
-Take a named checkpoint. Disconnect one client, edit, change another object online and reconnect. IndexedDB persists each user, board and generation separately. Yjs requests missing state on reconnection. In `store.ts`, a board-level queue and PostgreSQL lock serialize updates from the two replicas. Each catches up from the committed sequence. Redis tells peers a newer sequence is available. A periodic refresh covers missed notifications. Different boards can proceed independently.
+Save a named version. Take the second browser offline, change a note and move another object in the online browser. Reconnect and compare the two canvases. IndexedDB holds the local document and Yjs state vectors identify the missing updates.
 
-Every 128 updates, replace the snapshot and remove covered increments transactionally. Loading applies the snapshot and the tail. Restore saves the prior state and advances a generation. A stale connection closes with code 4409. The editor can export the previous local copy as JSON. This intentionally avoids merging an old branch into a restored board. The history table grows over time.
+Restore the named version as the owner. [The store](../realtime/src/store.ts) saves the pre-restore state and advances the generation. Both browsers open the restored board. The earlier local copy stays available separately, so an old client cannot overwrite the restore.
 
-## Minutes 11–15 · AI
+## 4. Reverse an AI edit together
 
-Select two stickies, cluster them, then undo from the other editor. Generate a diagram and edit one of its labels. Run a summary. Inspect `api/plans.py` and `api/worker.py`. The model returns typed intent. Local Python code validates the response and chooses IDs, placement and connector references. PostgreSQL stores a durable job record. Redis Streams hands the job to a worker and keeps unacknowledged messages pending. Recovery may repeat work. The job ID deduplicates the board mutation in PostgreSQL. A model call itself can still be repeated.
+Ask the facilitator to draw a URL shortener. Rename a node in the second browser and undo the AI operation in the first. Both editors see the renamed node highlighted. Redo restores the other objects using their saved IDs.
 
-Remote AI transactions do not automatically enter client undo stacks. The Facilitator panel lists shared operations. A reversal restores only matching fields and removes unchanged generated objects. A changed value later set back to its AI value is indistinguishable from an untouched field. A critique creates ordinary anchored discussion messages.
+[The worker](../api/worker.py) consumes a Redis Streams job and [validates the model output](../api/plans.py) before sending the edit to Node. The realtime service commits the edit and its inverse together. Shared undo compares the current state with that saved result to preserve later changes.
 
-## Minutes 15–18 · performance and verification
+## 5. Follow a change across replicas
 
-Open [the measured benchmark](PERFORMANCE.md). Explain warm server versus fresh browser and how viewport culling limits draw work. Reproduce the six-account test with `web/tests/live.mjs`. Inspect the assertion that the server cannot see an offline change until reconnect. Explain why killing a replica on one host cannot demonstrate host-level redundancy.
+Caddy distributes WebSocket connections across two Node processes. A PostgreSQL row lock serializes commits to one board. After commit, Redis Pub/Sub tells the other process which sequence to fetch. A periodic database check also brings active rooms up to date. Notifications use a similar pattern. The socket signals a change and the client retrieves the inbox through an authenticated request.
 
-## Minutes 18–20 · trade-offs
-
-The browser and Node share Yjs. Python owns accounts, authorization, integrations and asynchronous processing. Redis Pub/Sub trades durable delivery for latency. PostgreSQL covers missed document events. Redis Streams handles retryable work. The two containers share a database and an EC2 host in the proposed deployment. The REST bridge targets the first realtime container, so REST edits can pause during its restart. A single busy board is limited by its PostgreSQL lock. Notification polling adds a short delay. Show actual provider and live test results separately from fixture results.
+See the [architecture and trade-offs](../ARCHITECTURE.md), [live provider results](providers.md) and [performance measurements](PERFORMANCE.md).
