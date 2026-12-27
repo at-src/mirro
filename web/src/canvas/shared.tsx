@@ -71,37 +71,61 @@ function geometry(drafts:Item[],items:Items):Preview[] {
 
 export function usePointerPresence(awareness:Awareness,online:boolean) {
   const pointer=useMemo(()=>{
-    let last=0, timer:number|undefined
-    let pending:{cursor:Point;drafts:Item[];items:Items}|undefined
+    let connected=false, last=0, timer:number|undefined, refresh:number|undefined
+    let latest:{cursor:Point;drafts:Item[];items:Items}|undefined
+    function stopTimers() {
+      window.clearTimeout(timer)
+      window.clearTimeout(refresh)
+      timer=refresh=undefined
+    }
     function flush() {
-      timer=undefined
-      if (!pending) return
-      const {cursor,drafts,items}=pending
-      pending=undefined
-      last=performance.now()
+      stopTimers()
+      if (!connected || !latest) return
       const state=awareness.getLocalState()
-      if (state) awareness.setLocalState({...state,cursor,preview:drafts.length ? geometry(drafts,items) : undefined})
+      if (!state) return
+      const {cursor,drafts,items}=latest
+      last=performance.now()
+      awareness.setLocalState({...state,cursor,preview:drafts.length ? geometry(drafts,items) : undefined})
+      // A viewer reconnecting mid-drag may already know the last awareness
+      // clock and discard its replay. Renew only a held, stationary preview.
+      if (drafts.length) refresh=window.setTimeout(flush,1000)
+      else latest=undefined
     }
     function move(cursor:Point,drafts:Item[],items:Items) {
-      if (!online) return
-      pending={cursor,drafts,items}
+      const starting=drafts.length && !latest?.drafts.length
+      latest={cursor,drafts,items}
+      if (!connected) return
+      // A queued cursor update must not swallow the first frame of a drag.
+      if (starting) return flush()
       if (timer!==undefined) return
       const wait=45-(performance.now()-last)
       if (wait<=0) flush()
       else timer=window.setTimeout(flush,wait)
     }
     function clear(leave=false) {
-      window.clearTimeout(timer)
-      timer=undefined
+      stopTimers()
       const state=awareness.getLocalState()
-      const cursor=leave ? null : pending?.cursor ?? state?.cursor
-      pending=undefined
+      const cursor=leave ? null : latest?.cursor ?? state?.cursor
+      latest=undefined
       if (state && (state.preview || cursor!==state.cursor))
         awareness.setLocalState({...state,cursor,preview:undefined})
     }
-    return {move,clear}
-  },[awareness,online])
-  useEffect(()=>()=>pointer.clear(true),[pointer])
+    function connect(value:boolean) {
+      connected=value
+      if (connected) return flush()
+      stopTimers()
+      // Keep the local gesture until release/cancellation, but ensure
+      // y-websocket cannot announce a stale draft on its next handshake.
+      const state=awareness.getLocalState()
+      if (state?.cursor || state?.preview)
+        awareness.setLocalState({...state,cursor:null,preview:undefined})
+    }
+    return {move,clear,connect}
+  },[awareness])
+  useLayoutEffect(()=>{
+    pointer.connect(online)
+    return ()=>pointer.connect(false)
+  },[pointer,online])
   return pointer
 }
 

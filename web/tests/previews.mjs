@@ -16,8 +16,12 @@ try {
     assert.equal(res.status(),200);
     return (await res.json()).objects;
   }
+  let sentPreviews=0;
   async function open(token) {
     const p=await browser.newPage({viewport:{width:1240,height:820}});
+    if (token===editor_token) p.on("websocket",socket=>socket.on("framesent",({payload})=>{
+      if (payload[0]===1 && payload.includes('"preview":[')) sentPreviews++;
+    }));
     await p.addInitScript(t=>sessionStorage.setItem("token",t),token);
     await p.goto(base+"/board/"+board_id);
     await expect(p.locator(".status")).toHaveAttribute("title","Connected",{timeout:20000});
@@ -29,6 +33,16 @@ try {
   const mouse=a.mouse;
   const count=n=>expect(b.locator(".mc-root")).toHaveAttribute("data-rendered-objects",String(n));
   const gone=()=>expect(preview).toHaveCount(0);
+  async function reconnect(page) {
+    // Exercise the app's connection lifecycle without a reload or another
+    // pointer move that would hide a missed preview after sync.
+    await page.evaluate(()=>window.dispatchEvent(new Event("offline")));
+    await expect(page.locator(".status")).toHaveText("Offline");
+    await gone();
+    await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await expect(page.locator(".status")).toHaveAttribute("title","Connected",{timeout:10000});
+    await expect(preview.locator("rect")).toBeVisible({timeout:2500});
+  }
   async function start(x,y) {
     await mouse.move(x,y);
     await mouse.down();
@@ -43,6 +57,16 @@ try {
     },undefined,{timeout:3000})).toEqual([left,top,w,h]);
     await expect(preview).toHaveCSS("pointer-events","none");
   }
+  // A single movement followed immediately by release used to get dropped
+  // when the hover cursor had used the most recent throttle interval.
+  await key("r");
+  await start(300,270);
+  await mouse.move(345,300);
+  await mouse.up();
+  await count(1);
+  await expect.poll(()=>sentPreviews).toBeGreaterThan(0);
+  await key("Control+z");
+  await count(0);
   await key("r");
   await start(300,270);
   await step(380,330,300,270,80,60);
@@ -55,6 +79,9 @@ try {
   const [before]=await objects();
   await start(400,340);
   await step(460,360,360,290,200,140);
+  await reconnect(b);
+  await reconnect(a);
+  console.log("PASS held move preview returns after viewer and editor reconnect without refreshing");
   await step(530,405,430,335,200,140);
   assert.deepEqual(await objects(),[before]);
   await mouse.up();
@@ -82,7 +109,7 @@ try {
   await key("Escape");
   await mouse.up();
   await gone();
-  await b.waitForTimeout(120); // A scheduled trailing update must not resurrect the preview.
+  await b.waitForTimeout(1150); // A scheduled refresh must not resurrect the preview.
   await gone();
   await key("Control+z");
   await count(0);
