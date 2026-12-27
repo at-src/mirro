@@ -76,6 +76,7 @@ export async function api<T = unknown>(
   body?: unknown,
   method = body === undefined ? "GET" : "POST",
   idempotencyKey?: string,
+  signal?: AbortSignal,
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
@@ -88,6 +89,7 @@ export async function api<T = unknown>(
       headers,
       body: data,
       cache: "no-store",
+      signal,
     });
   // Only keyed AI submissions can safely replay an ambiguous response.
   const first = await send().catch((error) => {
@@ -176,13 +178,16 @@ export function Modal({
 export function Roles({
   value,
   change,
+  disabled,
 }: {
   value: string;
   change: (v: string) => void;
+  disabled?: boolean;
 }) {
   return (
     <select
       aria-label="Role"
+      disabled={disabled}
       value={value}
       onChange={(e) => change(e.target.value)}
     >

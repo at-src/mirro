@@ -17,6 +17,7 @@ import {
   Avatar,
   ErrorBox,
   Modal,
+  query,
   refresh,
   report,
   Roles,
@@ -190,38 +191,92 @@ export function Discussion({
     </>
   );
 }
+type Share = { id: string; role: string; created_at: string; reusable: boolean };
+type Shares = { shares: Share[] };
+
 export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
   const [role, setRole] = useState("editor");
-  const [link, setLink] = useState("");
+  const [link, setLink] = useState<{ url: string; id?: string }>();
+  const [pending, setPending] = useState("");
+  const [error, setError] = useState<unknown>();
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => { open.current = false; };
+  }, []);
   const members = useData<{ members: Member[] }>(prefix + "/members");
-  const links = useData<{
-    shares: { id: string; role: string; created_at: string }[];
-  }>(prefix + "/shares", undefined, owner);
-  async function copy(value: string) {
+  const path = prefix + "/shares";
+  const links = useData<Shares>(path, undefined, owner);
+  const shares = owner ? links.data?.shares ?? [] : [];
+  const current = shares.find(s => s.role === role && s.reusable);
+  const visible = link && (!link.id || current?.id === link.id);
+  async function copy(url: string) {
     try {
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard.writeText(url);
       toast("Link copied");
     } catch {
-      setLink(value);
+      toast("Select the link and copy it manually");
     }
   }
-  function update(path: string, id: string, value?: string) {
+  async function changeLink(revoke?: Share) {
+    if (pending) return;
+    setPending(revoke?.id ?? "copy");
+    setError(undefined);
+    const signal = AbortSignal.timeout(12000);
+    try {
+      let added: Share | undefined;
+      let url: string | undefined;
+      if (revoke) {
+        await api(path + "/" + revoke.id, undefined, "DELETE", undefined, signal);
+      } else {
+        const result = await api<{id: string; token: string; created_at: string}>(
+          path, {role, existing_id: current?.id}, "POST", undefined, signal,
+        );
+        added = {id: result.id, role, created_at: result.created_at, reusable: true};
+        url = location.origin + "/join/" + result.token;
+      }
+      // A slow list response must not undo a successful creation or revocation.
+      // Keep invitation credentials out of the shared query cache.
+      await query.cancelQueries({queryKey: [path]});
+      query.setQueryData<Shares>([path], old => {
+        const rest = (old?.shares ?? []).filter(s => s.id !== (revoke ?? added)?.id);
+        return {shares: added ? [added, ...rest] : rest};
+      });
+      if (!open.current) return;
+      if (added && url) {
+        setLink({id: added.id, url});
+        void copy(url);
+      } else {
+        if (link?.id === revoke?.id) setLink(undefined);
+        toast("Link revoked. Existing members keep their access.");
+      }
+    } catch (e) {
+      setLink(undefined);
+      setError(signal.aborted ? new Error("The request timed out. Check the links and try again.") : e);
+    } finally {
+      setPending("");
+      void refresh(path);
+    }
+  }
+  function update(id: string, value?: string) {
     api(
-      prefix + path + "/" + id,
+      prefix + "/members/" + id,
       value ? { role: value } : undefined,
       value ? "PATCH" : "DELETE",
     )
-      .then(() => {
-        refresh(prefix + path);
-        setLink("");
-      })
+      .then(() => refresh(prefix + "/members"))
       .catch(report);
   }
   return (
     <>
       <button
         className="outline wide"
-        onClick={() => copy(location.origin + location.pathname)}
+        disabled={!!pending}
+        onClick={() => {
+          const url = location.origin + location.pathname;
+          setLink({url});
+          void copy(url);
+        }}
       >
         <Link2 />
         Copy link for existing members
@@ -230,43 +285,46 @@ export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
         <>
           <h3>Invite by link</h3>
           <div className="row">
-            <Roles value={role} change={setRole} />
+            <Roles value={role} disabled={!!pending} change={v => {
+              setRole(v);
+              setLink(undefined);
+              setError(undefined);
+            }} />
             <button
               className="primary"
-              onClick={() =>
-                api<{ token: string }>(prefix + "/shares", { role })
-                  .then((r) => {
-                    const url = location.origin + "/join/" + r.token;
-                    setLink(url);
-                    copy(url);
-                    refresh(prefix + "/shares");
-                  })
-                  .catch(report)
-              }
+              disabled={!!pending}
+              onClick={() => changeLink()}
             >
-              Create and copy link
+              {pending === "copy" ? (current ? "Copying…" : "Creating…")
+                : current ? "Copy link" : "Create and copy link"}
             </button>
           </div>
+          <small>Anyone with this link can join as {role === "editor" ? "an" : "a"} {role}.</small>
+          <ErrorBox error={error || links.error} />
         </>
       )}
-      {link && (
-        <input
-          aria-label="Share link"
-          readOnly
-          value={link}
-          onFocus={(e) => e.target.select()}
-        />
+      {visible && (
+        <label>
+          {link.id ? "Invitation for " + role + " access" : "Existing members only"}
+          <input
+            aria-label="Share link"
+            readOnly
+            value={link.url}
+            onFocus={(e) => e.target.select()}
+          />
+        </label>
       )}
-      {links.data?.shares.map((s) => (
+      {shares.map((s) => (
         <div key={s.id} className="row sep">
           <small>
-            {s.role} · {new Date(s.created_at).toLocaleString()}
+            {s.role} · {s.reusable ? "Active link" : "Earlier link · " + new Date(s.created_at).toLocaleString()}
           </small>
           <button
             className="danger push"
-            onClick={() => update("/shares", s.id)}
+            disabled={!!pending}
+            onClick={() => changeLink(s)}
           >
-            Revoke
+            {pending === s.id ? "Revoking…" : "Revoke"}
           </button>
         </div>
       ))}
@@ -281,9 +339,9 @@ export function Sharing({ prefix, owner }: Base & { owner: boolean }) {
             <>
               <Roles
                 value={m.role}
-                change={(v) => update("/members", m.id, v)}
+                change={(v) => update(m.id, v)}
               />
-              <button title="Remove" onClick={() => update("/members", m.id)}>
+              <button title="Remove" onClick={() => update(m.id)}>
                 <Trash2 />
               </button>
             </>

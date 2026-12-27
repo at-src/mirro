@@ -12,6 +12,59 @@ for (const page of [owner, guest]) {
   page.setDefaultTimeout(15000);
 }
 const button = (p, name) => p.getByRole("button", { name, exact: true });
+async function checkInvites(page) {
+  const role = page.getByLabel("Role", { exact: true });
+  const input = page.getByLabel("Share link");
+  const revoke = button(page, "Revoke");
+  const create = button(page, "Create and copy link");
+  const copy = button(page, "Copy link");
+  const apiPath = /\/api\/boards\/[^/]+\/shares(?:\/[^/]+)?$/;
+  const posts = [];
+  let release;
+  let gate = new Promise(resolve => { release = resolve; });
+  const delay = async route => {
+    const method = route.request().method();
+    if (method === "POST") posts.push(method);
+    if (method !== "GET") await gate;
+    await route.continue();
+  };
+  await page.route(apiPath, delay);
+  await button(page, "Share").click();
+  await create.dblclick();
+  await expect(button(page, "Creating…")).toBeDisabled();
+  await expect(role).toBeDisabled();
+  release();
+  await expect(revoke).toHaveCount(1);
+  const first = await input.inputValue();
+  assert.equal(posts.length, 1);
+  await copy.click();
+  await expect(copy).toBeEnabled();
+  assert.ok(await input.inputValue() === first);
+  await expect(revoke).toHaveCount(1);
+  await button(page, "Close").click();
+  await page.reload();
+  await button(page, "Share").click();
+  await copy.click();
+  assert.ok(await input.inputValue() === first);
+  gate = new Promise(resolve => { release = resolve; });
+  await revoke.click();
+  await expect(button(page, "Revoking…")).toBeDisabled();
+  await expect(copy).toBeDisabled();
+  release();
+  await expect(revoke).toHaveCount(0);
+  await expect(input).toHaveCount(0);
+  await page.unroute(apiPath, delay);
+  await create.click();
+  assert.ok(await input.inputValue() !== first);
+  await role.selectOption("commenter");
+  await expect(input).toHaveCount(0);
+  await create.click();
+  const invite = await input.inputValue();
+  await expect(revoke).toHaveCount(2);
+  await button(page, "Close").click();
+  console.log("Pending share actions, double-click, reuse after reload, revocation and separate roles passed");
+  return invite;
+}
 async function register(page, name) {
   const email = crypto.randomUUID() + "@example.org";
   const password = crypto.randomUUID();
@@ -248,11 +301,7 @@ try {
       Number(document.querySelector(".mc-root")?.dataset.renderedObjects) > 0,
   );
   await owner.screenshot({ path: "test-results/template.png" });
-  await button(owner, "Share").click();
-  await owner.getByLabel("Role", { exact: true }).selectOption("commenter");
-  await button(owner, "Create and copy link").click();
-  const link = await owner.getByLabel("Share link").inputValue();
-  await button(owner, "Close").click();
+  const link = await checkInvites(owner);
   await guest.goto(link);
   await register(guest, "Alex");
   await guest.locator(".mc-root").waitFor();
