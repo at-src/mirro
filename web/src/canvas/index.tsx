@@ -1,6 +1,6 @@
 import {
   forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
-  type PointerEvent as Pointer,
+  type PointerEvent as Pointer, type ReactNode,
 } from 'react'
 import { Stage, Layer, Shape } from 'react-konva'
 import {
@@ -58,6 +58,31 @@ function pair(points:Map<number,Point>) {
 }
 function pick(ids:string[],items:Items) {
   return ids.map(id=>items.get(id)).filter((i):i is Item=>!!i)
+}
+
+function SelectionToolbar({area,viewport,hasPin,children}:{
+  area:{left:number;top:number;width:number;height:number}
+  viewport:Point; hasPin:boolean; children:ReactNode
+}) {
+  const ref=useRef<HTMLDivElement>(null)
+  const [size,setSize]=useState({w:0,h:0})
+  useLayoutEffect(()=>{
+    const el=ref.current!
+    function measure() { setSize({w:el.offsetWidth,h:el.offsetHeight}) }
+    measure()
+    const observer=new ResizeObserver(measure)
+    observer.observe(el)
+    return ()=>observer.disconnect()
+  },[])
+  // The palette lives in screen pixels. Leave the left tool rail accessible.
+  const right=viewport.x-size.w-10
+  const left=Math.max(10,Math.min(right,Math.max(78,area.left+(area.width-size.w)/2)))
+  const above=area.top-size.h-(hasPin?36:14)
+  const below=area.top+area.height+14
+  const bottom=viewport.y-size.h-10
+  const top=above>=10 ? Math.min(above,bottom) : below<=bottom ? Math.max(10,below) : 10
+  return <div ref={ref} className="mc-actions mc-float" role="toolbar" aria-label="Object actions"
+    style={{left,top}}>{children}</div>
 }
 
 const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,canEdit,canComment,onSelect,onComment,comments},ref) {
@@ -503,7 +528,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       </button>}
     </div>
 
-    {active.length>0 && !editing && (canEdit || canComment) && <div className="mc-actions mc-float" role="toolbar" aria-label="Object actions">
+    {active.length>0 && !editing && !ghosts.length && !marquee && (canEdit || canComment) &&
+      <SelectionToolbar area={screenBox(extent(active,view))} viewport={size} hasPin={active.some(r=>!!comments[r.id])}>
       {canEdit && <>
         {actionColors.map(color=><button className="mc-swatch" key={color} aria-label={'Set color '+color}
           onClick={()=>style(selected,{color})}><span style={{backgroundColor:color}} className={fill(first)===color?'mc-chosen':''}/></button>)}
@@ -518,7 +544,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
         <button title="Delete" aria-label="Delete" onClick={remove}><Trash2/></button>
       </>}
       {single && canComment && <button title="Comment on object" aria-label="Comment on object" onClick={()=>onComment(single.id)}><MessageCircle/></button>}
-    </div>}
+    </SelectionToolbar>}
 
     {canEdit && <div className="mc-history mc-float">
       <button title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!history.status.undo} onClick={undo}><Undo2/></button>

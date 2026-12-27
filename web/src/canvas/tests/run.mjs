@@ -354,9 +354,57 @@ try {
   await drag(365,310,345,292)
   assert.deepEqual(await labels(),[[750,270],[470,352]],'Leaving a frame removes membership')
   await drag(854,384,504,354)
-  await drag(345,292,385,312)
+  // Start on the exposed part of the frame below the label's palette.
+  await drag(340,490,380,510)
   assert.deepEqual(await labels(),[[440,260],[510,372]],'Moving back restores membership')
   assert.equal((await board())[1].w,300,'Frame movement keeps the manually set width')
+  await page.reload()
+  await tool('rect')
+  await page.mouse.click(550,410)
+  const palette=page.locator('.mc-actions')
+  const bounds=()=>palette.boundingBox()
+  async function anchored(){
+    const outline=await page.locator('.mc-outline').evaluateAll(nodes=>{
+      const rects=nodes.map(n=>n.getBoundingClientRect())
+      return {left:Math.min(...rects.map(r=>r.left)),right:Math.max(...rects.map(r=>r.right)),
+        top:Math.min(...rects.map(r=>r.top))}
+    })
+    const bar=await bounds()
+    assert.ok(Math.abs(bar.x+bar.width/2-(outline.left+outline.right)/2)<1)
+    assert.ok(Math.abs(bar.y+bar.height+14-outline.top)<1)
+    return bar
+  }
+  const originalBar=await anchored()
+  await page.mouse.move(550,410)
+  await page.mouse.down()
+  await page.mouse.move(700,500,{steps:4})
+  assert.equal(await palette.count(),0)
+  await page.mouse.up()
+  const movedBar=await anchored()
+  assert.equal(movedBar.x-originalBar.x,150)
+  await wheel(34,40)
+  await anchored()
+  await wheel(0,-25,true)
+  const scaledBar=await anchored()
+  assert.equal(scaledBar.width,originalBar.width)
+  assert.equal(scaledBar.height,originalBar.height)
+  await tool('rect')
+  await page.mouse.click(425,270)
+  await page.keyboard.press('Control+a')
+  await anchored()
+  await tool('ellipse')
+  await page.mouse.click(110,65)
+  const below=await bounds()
+  const ovalBox=await page.locator('.mc-outline').boundingBox()
+  assert.ok(below.y>=ovalBox.y+ovalBox.height && below.x>=10)
+  await drag(110,65,1120,720)
+  const corner=await bounds()
+  assert.ok(corner.x+corner.width<=1200 && corner.y+corner.height<=820)
+  await page.setViewportSize({width:380,height:620})
+  await page.waitForFunction(()=>{
+    const rect=document.querySelector('.mc-actions').getBoundingClientRect()
+    return rect.left>=0 && rect.right<=innerWidth && rect.top>=0 && rect.bottom<=innerHeight
+  })
   assert.deepEqual(errors,[])
   console.log('Canvas browser checks passed')
 } finally {

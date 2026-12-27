@@ -171,10 +171,8 @@
   font-variant-numeric: tabular-nums;
 }
 .mc-actions {
-  top: 80px;
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: calc(100% - 170px);
+  width: max-content;
+  max-width: calc(100% - 90px);
   overflow-x: auto;
   scrollbar-width: thin;
 }
@@ -220,7 +218,6 @@
   .mc-tools,.mc-history { left: 10px; }
   .mc-zoom { right: 10px; }
   .mc-history,.mc-zoom { bottom: 10px; }
-  .mc-actions { max-width: calc(100% - 90px); left: calc(50% + 25px); }
 }
 @media (max-height: 590px) {
   .mc-tools { top: 74px; bottom: 68px; transform: none; overflow-y: auto; }
