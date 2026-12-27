@@ -7,11 +7,13 @@ import "./style.css";
 import {
   api,
   ApiError,
+  dashboardPaths,
   ErrorBox,
   Logo,
   logout,
   Notices,
   query,
+  rememberBoard,
   token,
   useData,
   type Board,
@@ -30,7 +32,7 @@ if (fragment.get("token")) {
 // Start the bundle and both membership-checked requests alongside /me. Only
 // mount the room after Account has supplied a user (including offline recovery).
 const loadEditor = () => import("./Editor");
-function openBoard(id: string, createdBlank?: Board) {
+function openBoard(id: string, created?: Board) {
   const prefix = "/boards/" + id;
   // A new browser can fetch the durable Yjs snapshot while the editor loads.
   // Returning browsers already have IndexedDB and only need the generation.
@@ -39,12 +41,12 @@ function openBoard(id: string, createdBlank?: Board) {
     ? "/state" : "/state?bootstrap=true";
   return {
     id,
-    freshBlank: !!createdBlank,
+    freshBlank: !!created && !sessionStorage.getItem("template:" + id),
     editor: loadEditor().catch(() => null),
     metadata: Promise.all([
       // POST /boards already returned the authorized board. Still fetch the
       // current generation before opening local storage or editing.
-      createdBlank ?? api<Board>(prefix),
+      created ?? api<Board>(prefix),
       api<{ generation: number; updates?: string[] }>(prefix + state),
     ]).then(
       ([board, { generation, updates }]) => ({ board, generation, updates }),
@@ -182,31 +184,55 @@ function Auth({ onSuccess }: { onSuccess: (user: User) => void }) {
 function Account({ opening: initialOpening }: ReturnType<typeof startSession>) {
   const [opening, setOpening] = useState(initialOpening);
   useEffect(() => {
-    if (initialOpening || share) return;
+    if (share) return;
+    const accountToken = token();
+    function accountChanged() {
+      if (token() !== accountToken) location.reload();
+    }
     function navigate() {
-      // Back and Forward always reopen saved boards with current permissions.
+      // History navigation and direct board links re-check access and generation.
       const id = location.pathname.match(/^\/boards?\/([^/]+)/)?.[1];
-      if (!id) void query.invalidateQueries({queryKey: ["/boards"]});
+      if (!id) {
+        for (const path of dashboardPaths) void query.invalidateQueries({queryKey: [path]});
+      }
+      setBundleError(undefined);
       setOpening(id ? openBoard(id) : null);
     }
+    function follow(event: MouseEvent) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+          event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
+      const link = event.target.closest<HTMLAnchorElement>("a[data-route]");
+      if (!link || link.origin !== location.origin || link.target || link.hasAttribute("download")) return;
+      event.preventDefault();
+      if (location.href !== link.href) history.pushState(null, "", link.href);
+      navigate();
+    }
+    document.addEventListener("click", follow);
+    window.addEventListener("storage", accountChanged);
     window.addEventListener("popstate", navigate);
-    return () => window.removeEventListener("popstate", navigate);
-  }, [initialOpening]);
+    return () => {
+      document.removeEventListener("click", follow);
+      window.removeEventListener("storage", accountChanged);
+      window.removeEventListener("popstate", navigate);
+    };
+  }, []);
   const { data, error } = useData<User>("/me");
   const [bundle, setBundle] = useState<Awaited<ReturnType<typeof loadEditor>>>();
   const [bundleError, setBundleError] = useState<unknown>();
   useEffect(() => {
     // Subscribe while /me is pending. A lazy boundary mounted after /me
     // otherwise delays displaying even an already-downloaded editor.
+    let closed = false;
     if (opening) void opening.editor.then(module => module ?? loadEditor())
-      .then(setBundle, setBundleError);
+      .then(module => { if (!closed) setBundle(module); }, error => { if (!closed) setBundleError(error); });
     // On a returning visit the dashboard requests can overlap /me. Each
     // endpoint checks membership, and rendering still waits for identity.
     if (!opening && !share && !data) {
-      for (const path of ["/workspaces", "/boards"]) {
+      for (const path of dashboardPaths) {
         void query.prefetchQuery({queryKey:[path], queryFn: () => api(path)});
       }
     }
+    return () => { closed = true; };
   }, [opening]);
   const [joinError, setError] = useState("");
   const cache = "mirro:account:" + token().slice(-24);
@@ -234,7 +260,8 @@ function Account({ opening: initialOpening }: ReturnType<typeof startSession>) {
     );
   if (!user || share) return <div className="center">Opening Mirro…</div>;
   if (!opening) return (
-    <Dashboard user={user} openBlank={(board) => {
+    <Dashboard user={user} openCreated={(board) => {
+      rememberBoard(board);
       history.pushState(null, "", "/board/" + board.id);
       setBundleError(undefined);
       setOpening(openBoard(board.id, board));

@@ -20,9 +20,12 @@ import {
   api,
   ApiError,
   Avatar,
+  dashboardPaths,
   ErrorBox,
   Logo,
   Modal,
+  query,
+  rememberBoard,
   report,
   token,
   useData,
@@ -104,7 +107,7 @@ export default function Editor({ id, user, metadata, freshBlank }: Props) {
         {error ? (
           <>
             <ErrorBox error={error} />
-            <a href="/">Back to boards</a>
+            <a href="/" data-route>Back to boards</a>
           </>
         ) : (
           "Opening board…"
@@ -138,6 +141,7 @@ function Room({
       try {
         if (name !== savedName.current) {
           const result = await api<Board>(prefix, { name }, "PATCH");
+          rememberBoard(result);
           savedName.current = result.name;
         }
       } catch (error) {
@@ -288,6 +292,12 @@ function Room({
   useEffect(() => {
     if (!ready || !session) return;
     window.dispatchEvent(new Event("mirro:canvas-ready"));
+    // A direct board link may be the first page in this tab. Warm the return
+    // trip only after the canvas has loaded, and never cache lists on disk.
+    for (const path of dashboardPaths) {
+      if (query.getQueryData([path]) === undefined)
+        void query.prefetchQuery({queryKey:[path], queryFn: () => api(path)});
+    }
     const key = "template:" + board.id;
     const preset = sessionStorage.getItem(key);
     const timer = setTimeout(() => {
@@ -350,7 +360,7 @@ function Room({
           <>
             <div className="catch" onClick={() => toggle(false)} />
             <div className="drop" onClick={() => toggle(false)}>
-              <a href="/">All boards</a>
+              <a href="/" data-route>All boards</a>
               <button onClick={() => open("History")}>
                 <History />
                 Version history

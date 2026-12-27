@@ -10,11 +10,24 @@ export type Board = {
   name: string;
   role: Role;
   workspace_id: string;
+  created_at: string;
   updated_at: string;
 };
 export const query = new QueryClient({
   defaultOptions: { queries: { retry: false, staleTime: 500 } },
 });
+// Keep just the two dashboard lists in this tab while a board is open,
+// including sessions longer than React Query's five-minute GC interval.
+export const dashboardPaths = ["/workspaces", "/boards"];
+for (const path of dashboardPaths) query.setQueryDefaults([path], { gcTime: Infinity });
+
+export function rememberBoard(board: Board) {
+  // A list request started before the mutation must not overwrite its result.
+  void query.cancelQueries({queryKey: ["/boards"]});
+  query.setQueryData<{ boards: Board[] }>(["/boards"], (old) => old && ({
+    boards: [board, ...old.boards.filter(b => b.id !== board.id)],
+  }));
+}
 export function token() {
   return sessionStorage.getItem("token") || localStorage.getItem("token") || "";
 }
@@ -112,7 +125,7 @@ export const refresh = (key: string) =>
   query.invalidateQueries({ queryKey: [key] });
 export function Logo() {
   return (
-    <a className="logo" href="/">
+    <a className="logo" href="/" data-route>
       <img width="32" src="/mark.svg" alt="" />
       mirro
     </a>

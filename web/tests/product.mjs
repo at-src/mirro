@@ -22,6 +22,87 @@ async function register(page, name) {
   await button(page, "Create account").click();
   return { email, password };
 }
+async function checkBoardList(page) {
+  const previous = page.getByText("Disposable board", {exact:true});
+  const name = page.getByRole("dialog").getByLabel("Name", {exact:true});
+  const actions = title => button(page, "Board options for " + title);
+  // Even when the dashboard refresh hangs, returning from an open board
+  // should show our existing list without a new document or identity request.
+  let release;
+  const gate = new Promise(resolve=>{ release=resolve; });
+  const slow = async route => { await gate; await route.continue(); };
+  const lists = /\/api\/(boards|workspaces)$/;
+  const blocking = [];
+  const track = req => {
+    if (req.isNavigationRequest() || new URL(req.url()).pathname === "/api/me")
+      blocking.push(new URL(req.url()).pathname);
+  };
+  page.on("request",track);
+  await page.route(lists,slow);
+  try {
+    await page.locator(".top .logo").click();
+    await expect(previous).toBeVisible({timeout:1800});
+    await expect(page.locator(".boardName small")).toHaveText("Platform");
+    await expect(button(page,"Platform")).toBeVisible();
+  } finally {
+    release();
+    await page.unrouteAll({behavior:"wait"});
+  }
+  await previous.click();
+  await expect(page.locator(".mc-root")).toHaveAttribute("data-rendered-objects","1");
+  await button(page,"Board menu").click();
+  await page.getByRole("link",{name:"All boards"}).click();
+  await expect(previous).toBeVisible();
+  page.off("request",track);
+  assert.deepEqual(blocking,[]);
+  await button(page,"Platform").click();
+  await button(page,"New board").click();
+  await name.fill("Zebra");
+  await button(page,"Create board").click();
+  await page.locator(".top .logo").click();
+  await button(page,"Platform").click();
+  const titles=page.locator(".boardName b");
+  const sort=page.getByLabel("Sort boards");
+  await expect(page.getByRole("heading",{name:"Boards (2)",exact:true})).toBeVisible();
+  await sort.selectOption("created");
+  await expect(titles).toHaveText(["Zebra","Disposable board"]);
+  await actions("Disposable board").click();
+  await button(page,"Rename board").click();
+  await name.fill("   ");
+  await button(page,"Save changes").click();
+  assert.equal(await name.evaluate(el=>el.validity.valid),false);
+  await name.fill(" Alpha ");
+  await button(page,"Save changes").click();
+  await expect(titles).toHaveText(["Zebra","Alpha"]);
+  for(const order of ["updated","name"]) {
+    await sort.selectOption(order);
+    await expect(titles).toHaveText(["Alpha","Zebra"]);
+  }
+  const search=page.getByPlaceholder("Search boards");
+  await search.fill("lPH");
+  await expect(titles).toHaveText(["Alpha"]);
+  await expect(page.getByRole("heading",{name:"Boards (1)",exact:true})).toBeVisible();
+  await search.clear();
+  await page.setViewportSize({width:360,height:740});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await actions("Zebra").click();
+  await button(page,"Delete board").click();
+  await expect(button(page,"Cancel")).toBeFocused();
+  await button(page,"Cancel").click();
+  await expect(titles).toHaveCount(2);
+  await actions("Zebra").click();
+  await button(page,"Delete board").click();
+  await page.getByRole("dialog").getByRole("button",{name:"Delete board"}).click();
+  await expect(titles).toHaveText(["Alpha"]);
+  await page.setViewportSize({width:1440,height:900});
+  await actions("Alpha").click();
+  await button(page,"Rename board").click();
+  await name.fill("Disposable board");
+  await button(page,"Save changes").click();
+  await button(page,"All boards").click();
+  await expect(titles).toHaveText(["Disposable board"]);
+  console.log("Delayed dashboard refresh, logo and menu navigation, board filters, sorting, rename and mobile deletion passed");
+}
 async function checkWorkspaces(page) {
   const heading = (name) => page.getByRole("heading", { name, exact: true });
   const options = (name) => button(page, "Workspace options for " + name);
@@ -103,7 +184,7 @@ async function checkWorkspaces(page) {
   await expect(page.getByText("Disposable board", { exact: true })).toBeVisible();
   await page.goForward();
   await expect(page.locator(".mc-root")).toHaveAttribute("data-rendered-objects", "1");
-  await page.goBack();
+  await checkBoardList(page);
   await expect(page.getByText("Disposable board", { exact: true })).toBeVisible();
   // Target an unselected workspace, then cancel without changing the filter.
   await options("Platform").click();

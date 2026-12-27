@@ -503,7 +503,7 @@ body:has(.workspaceDrawer[open]) {
   gap: 18px;
 }
 .templates button,
-.boardlink {
+.boardRow {
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 12px;
@@ -512,7 +512,7 @@ body:has(.workspaceDrawer[open]) {
   font-size: 14px;
 }
 .templates button:hover,
-.boardlink:hover {
+.boardRow:hover {
   border-color: #c7bbff;
   background: #faf9ff;
 }
@@ -591,16 +591,37 @@ body:has(.workspaceDrawer[open]) {
 .journey span:nth-child(even) {
   transform: translateY(20%);
 }
-.boardlink {
+.boardListHeading {
+  margin: 30px 0 14px;
+  flex-wrap: wrap;
+}
+.dashbody .boardListHeading h3 { margin: 0; }
+.boardListHeading select { font-size: 13px; padding: 7px 9px; }
+.boardRow {
+  display: flex;
+  align-items: center;
+  padding: 0 8px 0 0;
+  gap: 0;
   margin-bottom: 8px;
   border-radius: 9px;
 }
-.boardlink b {
+.boardlink {
+  flex: 1;
+  min-width: 0;
+  padding: 12px;
+  gap: 14px;
+}
+.boardName {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+.boardName b, .boardName small {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.boardlink small {
+.boardRole {
   text-transform: capitalize;
 }
 .empty {
@@ -899,6 +920,10 @@ progress {
   .boardHeading h1:has(+ button:not(.primary)) {
     flex-basis: 100%;
   }
+  .boardRow > button { min-width: 44px; min-height: 44px; }
+  .boardlink { gap: 8px; padding-right: 0; }
+  .boardDate { display: none; }
+  .boardRole { margin-left: auto; }
   .templates {
     grid-template-columns: 1fr;
   }

@@ -6,7 +6,7 @@ import { chromium, expect } from "@playwright/test";
 const base = process.env.BASE_URL || "http://127.0.0.1:18170";
 const result = await fetch(base + "/api/eval/session", { method: "POST" });
 assert.equal(result.status, 200);
-const { board_id, editor_token, owner_token } = await result.json();
+const { board_id, editor_token, owner_token, commenter_token, viewer_token } = await result.json();
 const boardPath = "/boards/" + board_id;
 async function api(path, method = "GET", data, token = owner_token) {
   const response = await fetch(base + "/api" + path, {
@@ -28,6 +28,24 @@ const browser = await chromium.launch({
   channel: process.env.BROWSER_CHANNEL || "chrome",
 });
 try {
+  for (const [roleName, session] of Object.entries({
+    owner: owner_token, editor: editor_token, commenter: commenter_token, viewer: viewer_token,
+  })) {
+    const dashboard = await browser.newPage();
+    await dashboard.addInitScript(t => sessionStorage.setItem("token",t),session);
+    await dashboard.goto(base);
+    await expect(dashboard.locator(".boardRole")).toHaveText(roleName);
+    const options = dashboard.getByRole("button", { name: "Board options for Evaluation board" });
+    if (roleName === "viewer" || roleName === "commenter") {
+      await expect(options).toHaveCount(0);
+    } else {
+      await options.click();
+      await expect(dashboard.getByRole("button",{name:"Rename board"})).toBeVisible();
+      await expect(dashboard.getByRole("button",{name:"Delete board"})).toHaveCount(roleName === "owner" ? 1 : 0);
+    }
+    await dashboard.close();
+  }
+  console.log("PASS dashboard actions for all four board roles");
   const page = await browser.newPage({
     viewport: { width: 1200, height: 780 },
   });

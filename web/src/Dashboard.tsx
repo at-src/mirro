@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   Bell,
   ChevronRight,
-  Clock3,
   Ellipsis,
   LayoutGrid,
   LogOut,
@@ -21,7 +20,9 @@ import {
   Logo,
   logout,
   Modal,
+  query,
   refresh,
+  rememberBoard,
   report,
   Roles,
   useData,
@@ -153,15 +154,17 @@ export function Mini({ kind }: { kind: string }) {
 }
 type Workspace = { id: string; name: string; owner_id: string; role: Role };
 
-function WorkspaceActions({
-  space,
+function ItemActions({
+  item,
+  kind,
   open,
 }: {
-  space: Workspace;
+  item: Workspace | Board;
+  kind: "workspace" | "board";
   open: (action: "rename" | "delete") => void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
-  const id = "actions-" + space.id;
+  const id = kind + "-actions-" + item.id;
   function choose(action: "rename" | "delete") {
     menu.current?.hidePopover();
     open(action);
@@ -169,7 +172,7 @@ function WorkspaceActions({
   return (
     <>
       <button
-        aria-label={"Workspace options for " + space.name}
+        aria-label={(kind === "board" ? "Board" : "Workspace") + " options for " + item.name}
         popoverTarget={id}
         onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
@@ -183,11 +186,13 @@ function WorkspaceActions({
       </button>
       <div id={id} ref={menu} className="drop workspaceMenu" popover="auto">
         <button onClick={() => choose("rename")}>
-          <Pencil /> Rename workspace
+          <Pencil /> Rename {kind}
         </button>
-        <button className="danger" onClick={() => choose("delete")}>
-          <Trash2 /> Delete workspace
-        </button>
+        {item.role === "owner" && (
+          <button className="danger" onClick={() => choose("delete")}>
+            <Trash2 /> Delete {kind}
+          </button>
+        )}
       </div>
     </>
   );
@@ -197,10 +202,10 @@ const phone = window.matchMedia("(max-width: 680px)");
 
 export default function Dashboard({
   user,
-  openBlank,
+  openCreated,
 }: {
   user: User;
-  openBlank: (board: Board) => void;
+  openCreated: (board: Board) => void;
 }) {
   const drawer = useRef<HTMLDialogElement>(null);
   const [mobile, setMobile] = useState(phone.matches);
@@ -216,11 +221,15 @@ export default function Dashboard({
   const [workspace, setWorkspace] = useState("");
   const [dialog, set] = useState("");
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("updated");
+  const [boardId, setBoardId] = useState("");
   const [busy, setBusy] = useState(false);
   const { data: spaces, error } = useData<{ workspaces: Workspace[] }>(
     "/workspaces",
   );
   const boards = useData<{ boards: Board[] }>("/boards", 12000);
+  const board = boards.data?.boards.find(b => b.id === boardId);
+  const spaceNames = new Map(spaces?.workspaces.map(w => [w.id, w.name]));
   const current = spaces?.workspaces.find((w) => w.id === filter);
   const target = spaces?.workspaces.find((w) => w.id === workspace);
   const writable = spaces?.workspaces.filter(
@@ -232,7 +241,11 @@ export default function Dashboard({
         (!current || b.workspace_id === current.id) &&
         b.name.toLowerCase().includes(search.toLowerCase()),
     )
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    .sort((a, b) => {
+      if (sort === "name") return a.name.localeCompare(b.name, undefined, {sensitivity:"base", numeric:true});
+      const key = sort === "created" ? "created_at" : "updated_at";
+      return b[key].localeCompare(a[key]);
+    });
   function create(type: string) {
     if (type !== "space" && writable?.length === 0) {
       set("space");
@@ -240,7 +253,7 @@ export default function Dashboard({
     }
     // Fetch the editor while the user names the board. Opening it retries
     // the import and handles any error if the chunk is still unavailable.
-    if (type === "blank") void import("./Editor").catch(() => {});
+    if (type !== "space") void import("./Editor").catch(() => {});
     setWorkspace(
       writable?.find((w) => w.id === filter)?.id ||
         writable?.find((w) => w.owner_id === user.id)?.id ||
@@ -249,17 +262,24 @@ export default function Dashboard({
     );
     set(type);
   }
-  async function deleteWorkspace() {
-    if (busy || !target) return;
+  const deletingBoard = dialog === "deleteBoard";
+  const deletion = deletingBoard ? board : target;
+  async function confirmDeletion() {
+    if (busy || !deletion || deletion.role !== "owner") return;
     setBusy(true);
     try {
-      await api("/workspaces/" + target.id, undefined, "DELETE");
-      if (filter === target.id) setFilter("");
-      await Promise.all([
-        refresh("/workspaces"),
-        refresh("/boards"),
-        refresh("/notifications"),
-      ]);
+      await api((deletingBoard ? "/boards/" : "/workspaces/") + deletion.id, undefined, "DELETE");
+      if (deletingBoard) {
+        void query.cancelQueries({queryKey:["/boards"]});
+        query.setQueryData<{boards:Board[]}>(["/boards"], old => old && ({
+          boards: old.boards.filter(b => b.id !== deletion.id),
+        }));
+        void refresh("/boards");
+        void refresh("/notifications");
+      } else {
+        if (filter === deletion.id) setFilter("");
+        await Promise.all([refresh("/workspaces"), refresh("/boards"), refresh("/notifications")]);
+      }
       set("");
     } catch (e) {
       report(e);
@@ -273,6 +293,8 @@ export default function Dashboard({
       space: "New workspace",
       rename: "Rename workspace",
       delete: "Delete workspace",
+      renameBoard: "Rename board",
+      deleteBoard: "Delete board",
       members: "Workspace members",
       retro: "Retrospective",
       journey: "User journey",
@@ -331,8 +353,9 @@ export default function Dashboard({
               <span>{w.name}</span>
             </button>
             {w.owner_id === user.id && (
-              <WorkspaceActions
-                space={w}
+              <ItemActions
+                kind="workspace"
+                item={w}
                 open={(action) => {
                   drawer.current?.close();
                   setWorkspace(w.id);
@@ -417,10 +440,15 @@ export default function Dashboard({
               </button>
             ))}
           </div>
-          <h3>
-            <Clock3 />
-            Recently updated
-          </h3>
+          <div className="row boardListHeading">
+            <h3>Boards{boards.data && " (" + list.length + ")"}</h3>
+            <select className="push" aria-label="Sort boards" value={sort} onChange={e=>setSort(e.target.value)}>
+              <option value="updated">Recently updated</option>
+              <option value="created">Recently created</option>
+              <option value="name">Alphabetical</option>
+            </select>
+          </div>
+          {boards.isLoading && <div className="empty" role="status">Loading boards…</div>}
           {list.length === 0 && boards.data && (
             <div className="empty">
               {search
@@ -429,17 +457,26 @@ export default function Dashboard({
             </div>
           )}
           {list.map((b) => (
-            <a className="boardlink row" key={b.id} href={"/board/" + b.id}>
-              <span className="tile">
-                <LayoutGrid />
-              </span>
-              <b>{b.name}</b>
-              <small>{b.role}</small>
-              <small className="push">
-                {new Date(b.updated_at).toLocaleDateString()}
-              </small>
-              <ChevronRight />
-            </a>
+            <div className="boardRow" key={b.id}>
+              <a className="boardlink row" href={"/board/" + b.id} data-route>
+                <span className="tile"><LayoutGrid /></span>
+                <span className="boardName">
+                  <b title={b.name}>{b.name}</b>
+                  {!current && spaces && <small>{spaceNames.get(b.workspace_id) ?? "Shared with you"}</small>}
+                </span>
+                <small className="boardRole">{b.role}</small>
+                <small className="push boardDate" title={sort === "created" ? "Created" : "Updated"}>
+                  {new Date(sort === "created" ? b.created_at : b.updated_at).toLocaleDateString()}
+                </small>
+                <ChevronRight />
+              </a>
+              {(b.role === "owner" || b.role === "editor") && (
+                <ItemActions kind="board" item={b} open={action=>{
+                  setBoardId(b.id);
+                  set(action === "rename" ? "renameBoard" : "deleteBoard");
+                }} />
+              )}
+            </div>
           ))}
         </article>
       </section>
@@ -447,10 +484,10 @@ export default function Dashboard({
         <Modal title={title} close={() => !busy && set("")}>
           {dialog === "members" ? (
             <Members id={filter} />
-          ) : dialog === "delete" ? (
+          ) : dialog === "delete" || deletingBoard ? (
             <>
               <p>
-                Permanently delete <b>{target?.name}</b> and all its boards,
+                Permanently delete <b>{deletion?.name}</b> and {deletingBoard ? "its contents" : "all its boards"},
                 comments, and version history for everyone? Shared links will
                 stop working. This cannot be undone.
               </p>
@@ -465,10 +502,10 @@ export default function Dashboard({
                 </button>
                 <button
                   className="danger outline"
-                  disabled={busy || !target}
-                  onClick={deleteWorkspace}
+                  disabled={busy || deletion?.role !== "owner"}
+                  onClick={confirmDeletion}
                 >
-                  <Trash2 /> Delete workspace
+                  <Trash2 /> {title}
                 </button>
               </div>
             </>
@@ -482,7 +519,12 @@ export default function Dashboard({
                 if (busy || !name) return;
                 setBusy(true);
                 try {
-                  if (dialog === "rename") {
+                  if (dialog === "renameBoard") {
+                    if (!board || !["editor","owner"].includes(board.role)) return;
+                    const renamed = await api<Board>("/boards/" + board.id, {name}, "PATCH");
+                    rememberBoard(renamed);
+                    set("");
+                  } else if (dialog === "rename") {
                     await api("/workspaces/" + workspace, { name }, "PATCH");
                     await refresh("/workspaces");
                     set("");
@@ -498,12 +540,8 @@ export default function Dashboard({
                       name,
                       workspace_id: workspace || undefined,
                     });
-                    if (dialog === "blank") {
-                      openBlank(b);
-                    } else {
-                      sessionStorage.setItem("template:" + b.id, dialog);
-                      location.href = "/board/" + b.id;
-                    }
+                    if (dialog !== "blank") sessionStorage.setItem("template:" + b.id, dialog);
+                    openCreated(b);
                   }
                 } catch (e) {
                   report(e);
@@ -522,7 +560,7 @@ export default function Dashboard({
                   pattern=".*\S.*"
                   title="Enter a name containing at least one non-space character"
                   defaultValue={
-                    dialog === "rename"
+                    dialog === "renameBoard" ? board?.name : dialog === "rename"
                       ? target?.name
                       : dialog === "space"
                         ? ""
@@ -533,7 +571,7 @@ export default function Dashboard({
                   onFocus={(e) => e.target.select()}
                 />
               </label>
-              {!namingSpace && (
+              {!namingSpace && dialog !== "renameBoard" && (
                 <label>
                   Workspace
                   <select
@@ -550,9 +588,10 @@ export default function Dashboard({
               )}
               <button
                 className="primary wide"
-                disabled={busy || (dialog === "rename" && !target)}
+                disabled={busy || (dialog === "rename" && !target) ||
+                  (dialog === "renameBoard" && (!board || !["owner","editor"].includes(board.role)))}
               >
-                {dialog === "rename"
+                {dialog === "rename" || dialog === "renameBoard"
                   ? "Save changes"
                   : dialog === "space"
                     ? "Create workspace"
