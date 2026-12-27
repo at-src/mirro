@@ -195,7 +195,13 @@ function WorkspaceActions({
 
 const phone = window.matchMedia("(max-width: 680px)");
 
-export default function Dashboard({ user }: { user: User }) {
+export default function Dashboard({
+  user,
+  openBlank,
+}: {
+  user: User;
+  openBlank: (board: Board) => void;
+}) {
   const drawer = useRef<HTMLDialogElement>(null);
   const [mobile, setMobile] = useState(phone.matches);
   useEffect(() => {
@@ -232,6 +238,9 @@ export default function Dashboard({ user }: { user: User }) {
       set("space");
       return;
     }
+    // Fetch the editor while the user names the board. Opening it retries
+    // the import and handles any error if the chunk is still unavailable.
+    if (type === "blank") void import("./Editor").catch(() => {});
     setWorkspace(
       writable?.find((w) => w.id === filter)?.id ||
         writable?.find((w) => w.owner_id === user.id)?.id ||
@@ -489,9 +498,12 @@ export default function Dashboard({ user }: { user: User }) {
                       name,
                       workspace_id: workspace || undefined,
                     });
-                    if (dialog !== "blank")
+                    if (dialog === "blank") {
+                      openBlank(b);
+                    } else {
                       sessionStorage.setItem("template:" + b.id, dialog);
-                    location.href = "/board/" + b.id;
+                      location.href = "/board/" + b.id;
+                    }
                   }
                 } catch (e) {
                   report(e);
@@ -544,7 +556,7 @@ export default function Dashboard({ user }: { user: User }) {
                   ? "Save changes"
                   : dialog === "space"
                     ? "Create workspace"
-                    : "Create board"}
+                    : busy ? "Creating board…" : "Create board"}
               </button>
             </form>
           )}

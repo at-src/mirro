@@ -12,6 +12,7 @@ import {
   X,
   WifiOff,
   CloudCheck,
+  CloudUpload,
 } from "lucide-react";
 import Canvas, { type CanvasHandle } from "./canvas";
 import { randomId } from "./canvas/model";
@@ -34,10 +35,6 @@ import type { Comment } from "./Panels";
 
 type Meta = { board: Board; generation: number; updates?: string[] };
 type CachedMeta = Meta & { partition?: string };
-// Start the local storage lookup while authentication is in flight. Only
-// overlap the socket handshake with creating a brand-new local database.
-// Existing drafts must finish loading before we advertise a state vector.
-const databases = indexedDB.databases?.().catch(() => undefined);
 const writable = (board: Board) => ["owner", "editor"].includes(board.role);
 const partitionOf = (meta: CachedMeta) =>
   meta.partition ?? String(meta.generation);
@@ -52,9 +49,10 @@ function archive(key: string, partition: string) {
 type Props = {
   id: string;
   user: User;
+  freshBlank: boolean;
   metadata: Promise<Meta | { error: unknown }>;
 };
-export default function Editor({ id, user, metadata }: Props) {
+export default function Editor({ id, user, metadata, freshBlank }: Props) {
   const [meta, set] = useState<CachedMeta>();
   const [error, fail] = useState<unknown>();
   const key = "mirro:board:" + user.id + ":" + id;
@@ -114,7 +112,7 @@ export default function Editor({ id, user, metadata }: Props) {
       </div>
     );
   return (
-    <Room {...meta} partition={partitionOf(meta)} user={user} cacheKey={key} />
+    <Room {...meta} partition={partitionOf(meta)} user={user} cacheKey={key} freshBlank={freshBlank} />
   );
 }
 function Room({
@@ -124,7 +122,8 @@ function Room({
   updates,
   partition,
   cacheKey,
-}: Meta & { user: User; cacheKey: string; partition: string }) {
+  freshBlank,
+}: Meta & { user: User; cacheKey: string; partition: string; freshBlank: boolean }) {
   const prefix = "/boards/" + board.id;
   const handle = useRef<CanvasHandle>(null);
   const canEdit = writable(board);
@@ -148,6 +147,7 @@ function Room({
     });
   }
   const [online, setOnline] = useState(false);
+  const [connecting, setConnecting] = useState(freshBlank && navigator.onLine);
   const [ready, setReady] = useState(false);
   const [thread, setThread] = useState(
     new URLSearchParams(location.search).get("thread") || "",
@@ -177,6 +177,9 @@ function Room({
       Y.applyUpdate(doc, Uint8Array.from(atob(encoded), c => c.charCodeAt(0)));
     }
     const dbName = cacheKey + ":" + partition;
+    // Check per room. Back/Forward may now reopen a board created after the
+    // editor module loaded. Existing drafts must load before socket sync.
+    const databases = indexedDB.databases?.().catch(() => undefined);
     const store = new IndexeddbPersistence(dbName, doc);
     const wsUrl =
       (import.meta.env.VITE_REALTIME_ORIGIN || location.origin.replace(/^http/, "ws")) +
@@ -213,7 +216,10 @@ function Room({
     presence();
     provider.on("sync", (synced) => {
       setOnline(synced);
-      if (synced) setReady(true);
+      if (synced) {
+        setConnecting(false);
+        setReady(true);
+      }
     });
     provider.on("status", ({ status }) => {
       if (status !== "connected") setOnline(false);
@@ -232,6 +238,7 @@ function Room({
     }
     function offline() {
       provider.disconnect();
+      setConnecting(false);
       setOnline(false);
     }
     window.addEventListener("offline", offline);
@@ -247,11 +254,16 @@ function Room({
     store.whenSynced.then(() => {
       if (closed) return;
       setSession({ doc, provider });
-      if (doc.getMap("objects").size || !navigator.onLine) setReady(true);
+      // A newly created blank has no existing layout to wait for. Local edits
+      // enter Yjs and IndexedDB while the socket completes its first sync.
+      if (freshBlank || doc.getMap("objects").size || !navigator.onLine) setReady(true);
       if (!started && navigator.onLine) provider.connect();
     });
     const timeout = setTimeout(() => {
-      if (!closed) setReady(true);
+      if (!closed) {
+        setConnecting(false);
+        setReady(true);
+      }
     }, 4500);
     return () => {
       closed = true;
@@ -264,6 +276,7 @@ function Room({
     };
   }, [
     cacheKey,
+    freshBlank,
     generation,
     updates,
     partition,
@@ -374,11 +387,11 @@ function Room({
           </>
         )}
         <span
-          className={"status " + (online ? "" : "offline")}
-          title={online ? "Connected" : "Offline · Changes stay on this device"}
+          className={"status " + (online || connecting ? "" : "offline")}
+          title={online ? "Connected" : connecting ? "Connecting" : "Offline · Changes stay on this device"}
         >
-          {online ? <CloudCheck /> : <WifiOff />}
-          {!online && "Offline"}
+          {online ? <CloudCheck /> : connecting ? <CloudUpload /> : <WifiOff />}
+          {!online && (connecting ? "Connecting…" : "Offline")}
         </span>
         {!canEdit && <small>{board.role}</small>}
         <div className="push row people">

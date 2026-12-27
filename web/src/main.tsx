@@ -30,7 +30,7 @@ if (fragment.get("token")) {
 // Start the bundle and both membership-checked requests alongside /me. Only
 // mount the room after Account has supplied a user (including offline recovery).
 const loadEditor = () => import("./Editor");
-function openBoard(id: string) {
+function openBoard(id: string, createdBlank?: Board) {
   const prefix = "/boards/" + id;
   // A new browser can fetch the durable Yjs snapshot while the editor loads.
   // Returning browsers already have IndexedDB and only need the generation.
@@ -39,9 +39,12 @@ function openBoard(id: string) {
     ? "/state" : "/state?bootstrap=true";
   return {
     id,
+    freshBlank: !!createdBlank,
     editor: loadEditor().catch(() => null),
     metadata: Promise.all([
-      api<Board>(prefix),
+      // POST /boards already returned the authorized board. Still fetch the
+      // current generation before opening local storage or editing.
+      createdBlank ?? api<Board>(prefix),
       api<{ generation: number; updates?: string[] }>(prefix + state),
     ]).then(
       ([board, { generation, updates }]) => ({ board, generation, updates }),
@@ -176,7 +179,19 @@ function Auth({ onSuccess }: { onSuccess: (user: User) => void }) {
     </main>
   );
 }
-function Account({ opening }: ReturnType<typeof startSession>) {
+function Account({ opening: initialOpening }: ReturnType<typeof startSession>) {
+  const [opening, setOpening] = useState(initialOpening);
+  useEffect(() => {
+    if (initialOpening || share) return;
+    function navigate() {
+      // Back and Forward always reopen saved boards with current permissions.
+      const id = location.pathname.match(/^\/boards?\/([^/]+)/)?.[1];
+      if (!id) void query.invalidateQueries({queryKey: ["/boards"]});
+      setOpening(id ? openBoard(id) : null);
+    }
+    window.addEventListener("popstate", navigate);
+    return () => window.removeEventListener("popstate", navigate);
+  }, [initialOpening]);
   const { data, error } = useData<User>("/me");
   const [bundle, setBundle] = useState<Awaited<ReturnType<typeof loadEditor>>>();
   const [bundleError, setBundleError] = useState<unknown>();
@@ -218,11 +233,18 @@ function Account({ opening }: ReturnType<typeof startSession>) {
       </div>
     );
   if (!user || share) return <div className="center">Opening Mirro…</div>;
-  if (!opening) return <Dashboard user={user} />;
+  if (!opening) return (
+    <Dashboard user={user} openBlank={(board) => {
+      history.pushState(null, "", "/board/" + board.id);
+      setBundleError(undefined);
+      setOpening(openBoard(board.id, board));
+    }} />
+  );
   if (bundleError) return <ErrorBox error={bundleError} />;
   if (!bundle) return <div className="center">Opening canvas…</div>;
   const Editor = bundle.default;
-  return <Editor id={opening.id} metadata={opening.metadata} user={user} />;
+  return <Editor key={opening.id} id={opening.id} metadata={opening.metadata}
+    freshBlank={opening.freshBlank} user={user} />;
 }
 function App() {
   const [session, setSession] = useState(initialSession);

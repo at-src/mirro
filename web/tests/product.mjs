@@ -68,9 +68,42 @@ async function checkWorkspaces(page) {
   await expect(heading("Platform")).toBeVisible();
   await button(page, "New board").click();
   await name.fill("Disposable board");
+  // A brand new blank board can accept local edits before the first sync.
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.routeWebSocket(/\/ws\//, async socket => {
+    await gate;
+    socket.connectToServer();
+  });
+  const requests = [];
+  const record = r => requests.push([r.method(), new URL(r.url()).pathname, r.isNavigationRequest()]);
+  page.on("request", record);
   await button(page, "Create board").click();
-  await page.locator(".mc-root").waitFor();
-  await page.goto(base);
+  try {
+    await expect(page.locator(".mc-root")).toBeVisible();
+    await expect(page.locator(".status")).toHaveAttribute("title", "Connecting");
+    await page.locator('[data-tool="sticky"]').click();
+    await page.mouse.click(420, 330);
+    await page.locator(".mc-editor").fill("Before sync");
+    await page.keyboard.press("Enter");
+  } finally {
+    release();
+    page.off("request", record);
+  }
+  assert.equal(requests.filter(([method, path]) => method === "POST" && path === "/api/boards").length, 1);
+  assert(!requests.some(([,path,nav]) => nav || path === "/api/me"));
+  await expect(page.locator(".status")).toHaveAttribute("title", "Connected", { timeout: 15000 });
+  await expect.poll(() => page.evaluate(async () => {
+    const response = await fetch("/api/boards/" + location.pathname.split("/").pop() + "/objects", {
+      headers: { authorization: "Bearer " + localStorage.token },
+    });
+    return (await response.json()).objects.map(o => o.text);
+  })).toEqual(["Before sync"]);
+  await page.goBack();
+  await expect(page.getByText("Disposable board", { exact: true })).toBeVisible();
+  await page.goForward();
+  await expect(page.locator(".mc-root")).toHaveAttribute("data-rendered-objects", "1");
+  await page.goBack();
   await expect(page.getByText("Disposable board", { exact: true })).toBeVisible();
   // Target an unselected workspace, then cancel without changing the filter.
   await options("Platform").click();
