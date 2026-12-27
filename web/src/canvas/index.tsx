@@ -10,10 +10,11 @@ import {
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 import {
-  bounds, box, center, commentAnchor, connectorTarget, contains, delta, duplicate, extent, frameContents, framePoint, hit, insert, line,
+  attachmentAngle, bounds, box, center, commentAnchor, connectorShape, connectorTarget, contains, delta, duplicate, extent, frameContents, framePoint, hit, insert, line,
   makeItem, ordered, overlaps, sizes, template, type Box, type Camera, type Item, type Items, type Kind, type Point,
 } from './model'
-import { accent, exportBoard, fill, fitText, handles, render, textCenter, textLayout, type Format } from './render'
+import { accent, exportBoard, fill, handles, render, type Format } from './render'
+import { fitText, textCenter, textLayout } from './labels'
 import { PeerCursors, TextEdit, useHistory, useItems } from './shared'
 import './canvas.css'
 
@@ -301,9 +302,9 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       return
     }
     if (tool!=='select' && canEdit) {
-      const from=tool==='connector' ? connectorTarget(base,p,z)?.id : undefined
-      setSnap(from)
-      const item = makeItem(tool,p.x,p.y,from?{from}:{})
+      const from=tool==='connector' ? connectorTarget(base,p,z) : undefined
+      setSnap(from?.id)
+      const item = makeItem(tool,p.x,p.y,from?{from:from.id,fromAngle:attachmentAngle(from,p)}:{})
       gesture.current = {mode:'insert',start:p,item}
       return
     }
@@ -335,8 +336,10 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
         const r = g.original
         if (r.type==='connector') {
           const [a,b] = line(r,items)
-          if (g.index===0) return [{...r,x:p.x,y:p.y,w:b.x-p.x,h:b.y-p.y,from:connectorTarget(base,p,z,r.to)?.id}]
-          return [{...r,x:a.x,y:a.y,w:p.x-a.x,h:p.y-a.y,to:connectorTarget(base,p,z,r.from)?.id}]
+          const target=connectorTarget(base,p,z,g.index===0 ? r.to : r.from)
+          const angle=attachmentAngle(target,p)
+          if (g.index===0) return [{...r,x:p.x,y:p.y,w:b.x-p.x,h:b.y-p.y,from:target?.id,fromAngle:angle}]
+          return [{...r,x:a.x,y:a.y,w:p.x-a.x,h:p.y-a.y,to:target?.id,toAngle:angle}]
         }
         const anchor = handles(r,items)[(g.index+2)%4]
         const shape = box(anchor,p)
@@ -345,7 +348,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       case 'insert': {
         const r = g.item
         if (r.type==='connector') {
-          return [{...r,w:dragged?d.x:160,h:dragged?d.y:0,to:dragged?connectorTarget(base,p,z,r.from)?.id:undefined}]
+          const target=dragged ? connectorTarget(base,p,z,r.from) : undefined
+          return [{...r,w:dragged?d.x:160,h:dragged?d.y:0,to:target?.id,toAngle:attachmentAngle(target,p)}]
         }
         if (!dragged) {
           if (r.type==='text') {
@@ -416,8 +420,8 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
     } else if (g.mode==='move') {
       commit(()=>changes.forEach(({id,x,y},i)=>change(id,{x,y},g.original[i])))
     } else if (g.mode==='resize' && dist(g.start,p)*z>1) {
-      const {id,x,y,w,h,from,to,type} = changes[0]
-      const patch = type==='connector' ? {x,y,w,h,from,to} : type==='text'
+      const {id,x,y,w,h,from,to,fromAngle,toAngle,type} = changes[0]
+      const patch = type==='connector' ? {x,y,w,h,from,to,fromAngle,toAngle} : type==='text'
         ? {x,y,w,h:fitText({...changes[0],autoWidth:false}).h,autoWidth:false} : {x,y,w,h}
       commit(()=>change(id,patch,g.original))
     }
@@ -512,7 +516,7 @@ const Canvas = forwardRef<CanvasHandle,Props>(function Canvas({doc,awareness,can
       const r=id && view.get(id)
       if (!r) return null
       return <div key={id} className="mc-snap" data-target={id}
-        style={{...screenBox(r),borderRadius:r.type==='ellipse'?'50%':r.type==='rect'?9*z:4*z}}/>
+        style={{...screenBox(connectorShape(r)),borderRadius:r.type==='ellipse'?'50%':r.type==='rect'?9*z:4*z}}/>
     })}
     {active.map(r=>r.id===editing && r.type!=='text' ? null :
       <div className="mc-outline" data-object-id={r.id} key={r.id} style={screenBox(bounds(r,view))}/>)}

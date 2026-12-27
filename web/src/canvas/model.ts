@@ -1,4 +1,5 @@
 import * as Y from 'yjs'
+import { defaultStickySize, labelBounds } from './labels'
 
 export type Point = { x: number; y: number }
 export type Box = Point & { w: number; h: number }
@@ -14,6 +15,8 @@ export type Item = Box & {
   frameId?: string
   from?: string
   to?: string
+  fromAngle?: number
+  toAngle?: number
 }
 export type Store = Y.Map<Y.Map<unknown>>
 export type Items = Map<string, Item>
@@ -37,7 +40,7 @@ export const colors: Record<Kind, string> = {
   connector: '#424150', text: '#292736',
 }
 export const sizes: Record<Kind, [number, number]> = {
-  sticky: [184, 168], rect: [200, 116], ellipse: [180, 136], frame: [600, 420],
+  sticky: defaultStickySize, rect: [200, 116], ellipse: [180, 136], frame: [600, 420],
   connector: [160, 0], text: [248, 56],
 }
 export function makeItem(type: Kind, x: number, y: number, patch: Partial<Item> = {}): Item {
@@ -105,11 +108,28 @@ function anchor(r: Item, toward: Point): Point {
   return { x: c.x + x / scale, y: c.y + y / scale }
 }
 
-// Loose ends use absolute coordinates, attached ends intersect the live outline.
+export function connectorShape(r:Item) {
+  return r.type==='text' && r.text.trim() ? {...r,...labelBounds(r)} : r
+}
+
+// The angle is in unit-box coordinates. A non-uniform resize therefore
+// keeps the chosen fraction along a side or around an ellipse.
+function pinned(r:Item,angle:number) {
+  const c=center(r)
+  return anchor(r,{x:c.x+r.w*Math.cos(angle)/2,y:c.y+r.h*Math.sin(angle)/2})
+}
+
+// Legacy and center-dropped links still turn to face their other endpoint.
 export function line(r: Item, items: Items): [Point, Point] {
-  const a = r.from ? items.get(r.from) : undefined
-  const b = r.to ? items.get(r.to) : undefined
-  return [a ? anchor(a,b ? center(b) : end(r)) : r, b ? anchor(b,a ? center(a) : r) : end(r)]
+  const target=(id?:string)=>{
+    const shape=id && items.get(id)
+    return shape ? connectorShape(shape) : undefined
+  }
+  const a=target(r.from), b=target(r.to)
+  const start=a && r.fromAngle!==undefined ? pinned(a,r.fromAngle) : undefined
+  const finish=b && r.toAngle!==undefined ? pinned(b,r.toAngle) : undefined
+  return [start ?? (a ? anchor(a,finish ?? (b ? center(b) : end(r))) : r),
+          finish ?? (b ? anchor(b,start ?? (a ? center(a) : r)) : end(r))]
 }
 
 export function commentAnchor(r:Item, items:Items):Point {
@@ -122,8 +142,47 @@ export function commentAnchor(r:Item, items:Items):Point {
   return {x:r.x+r.w,y:r.y}
 }
 
-// Distance to the filled shape. Use the ellipse's closest point for snapping:
-// extending its radii by a fixed amount would miss very flat ellipses.
+// Closest point in the first quadrant, including points inside the ellipse.
+function ellipsePoint(a:number,b:number,x:number,y:number):Point {
+  if (a<b) {
+    const q=ellipsePoint(b,a,y,x)
+    return {x:q.y,y:q.x}
+  }
+  // On the major axis the closest point can be off-axis. Handle the
+  // singular normal at t = -b² without dividing by zero.
+  if (y===0) {
+    const u=a===b ? 1 : Math.min(1,a*x/(a*a-b*b))
+    return {x:a*u,y:b*Math.sqrt(1-u*u)}
+  }
+  let low=-b*b, high=Math.hypot(a*x,b*y)
+  for (let i=0;i<48;i++) {
+    const t=(low+high)/2
+    if (Math.hypot(a*x/(a*a+t),b*y/(b*b+t))>1) low=t
+    else high=t
+  }
+  return {x:a*a*x/(a*a+high),y:b*b*y/(b*b+high)}
+}
+
+export function attachmentAngle(target:Item|undefined,p:Point) {
+  if (!target) return undefined
+  const r=connectorShape(target)
+  const a=r.w/2,b=r.h/2
+  const d=delta(p,center(r))
+  const x=Math.abs(d.x),y=Math.abs(d.y)
+  if (a<=0 || b<=0 || Math.max(x/a,y/b)<.35) return undefined
+  let q:Point
+  if (r.type==='ellipse') q=ellipsePoint(a,b,x,y)
+  else {
+    const radius=corner(r)
+    const u=x-a+radius,v=y-b+radius
+    if (u>0 && v>0) {
+      const k=radius/Math.hypot(u,v)
+      q={x:a-radius+u*k,y:b-radius+v*k}
+    } else q=a-x<b-y ? {x:a,y} : {x,y:b}
+  }
+  return Math.atan2((d.y<0?-q.y:q.y)/b,(d.x<0?-q.x:q.x)/a)
+}
+
 function shapeDistance(r:Item,p:Point) {
   const a=Math.abs(r.w)/2, b=Math.abs(r.h)/2
   const x=Math.abs(p.x-r.x-r.w/2), y=Math.abs(p.y-r.y-r.h/2)
@@ -132,15 +191,8 @@ function shapeDistance(r:Item,p:Point) {
     return Math.max(0,Math.hypot(Math.max(0,x-a+radius),Math.max(0,y-b+radius))-radius)
   }
   if (Math.hypot(x/a,y/b)<=1) return 0
-  // The normal through the closest point passes through the pointer.
-  // Solve for the non-negative offset along that normal by bisection.
-  let low=0, high=Math.hypot(a*x,b*y)
-  for (let i=0;i<32;i++) {
-    const t=(low+high)/2
-    if (Math.hypot(a*x/(a*a+t),b*y/(b*b+t))>1) low=t
-    else high=t
-  }
-  return Math.hypot(x*high/(a*a+high),y*high/(b*b+high))
+  const q=ellipsePoint(a,b,x,y)
+  return Math.hypot(x-q.x,y-q.y)
 }
 
 export function connectorTarget(list:Item[],p:Point,zoom:number,avoid?:string) {
@@ -148,7 +200,7 @@ export function connectorTarget(list:Item[],p:Point,zoom:number,avoid?:string) {
   for (let i=list.length-1;i>=0;i--) {
     const r=list[i]
     if (r.id===avoid || r.type==='connector' || r.type==='frame' || !contains(r,p,distance)) continue
-    const d=shapeDistance(r,p)
+    const d=shapeDistance(connectorShape(r),p)
     if (!d) return r
     if (d<distance || (!best && d<=distance+1e-6)) {
       best=r

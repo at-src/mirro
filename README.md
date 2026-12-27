@@ -11,7 +11,7 @@ A collaborative whiteboard for retrospectives, diagrams and planning. Create a b
 - Pan with a two-finger scroll, the hand tool, Space + drag, or the middle mouse button. Pinch or use Ctrl + scroll to zoom around the pointer. A wheel that reports discrete lines zooms, while pixel-based scrolling pans.
 - Click the lock in the drawing toolbar to keep placing objects with the same tool. Press Escape or choose Select to exit.
 - Click with the text tool for an automatically sized label. Drag to give it a fixed wrapping width. Use Shift + Enter for a new line and Enter to finish.
-- Start or end a connector on a shape or within 16 screen pixels of its edge. A purple outline previews the attachment. Drag an existing endpoint to attach it to a different shape or move it into empty space to detach it.
+- Start or end a connector within 16 screen pixels of a shape's edge to keep the chosen position as it moves or resizes. Drop near the center to let the endpoint turn toward the other object. The purple outline follows the visible text even when the label has a wider wrapping box. Drag an endpoint into empty space to detach it.
 
 ## Run with Docker Compose
 

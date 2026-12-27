@@ -3,7 +3,8 @@ import * as Y from 'yjs'
 import type { Awareness } from 'y-protocols/awareness'
 import { plainText, replaceText, sizes, textLimit } from './model'
 import type { Camera, Item, Items, Store } from './model'
-import { fill, fitText, font, ink, textLayout } from './render'
+import { fill, ink } from './render'
+import { fitText, font, textLayout } from './labels'
 
 export function useItems(store:Store) {
   const [items,setItems] = useState<Items>(() => new Map())
@@ -15,8 +16,8 @@ export function useItems(store:Store) {
       const item = {...value.toJSON(),id} as Item
       // Older click-created labels used a fixed 248x56 box. Fit those in the
       // view without writing into a shared document merely by opening it.
-      if (item.type==='text' && item.autoWidth===undefined && item.stackOrder!==undefined &&
-          item.w===sizes.text[0] && item.h===sizes.text[1]) {
+      if (item.type==='text' && (item.autoWidth || (item.autoWidth===undefined && item.stackOrder!==undefined &&
+          item.w===sizes.text[0] && item.h===sizes.text[1]))) {
         item.autoWidth=true
         Object.assign(item,fitText(item))
       }

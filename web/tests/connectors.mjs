@@ -71,7 +71,7 @@ try {
   await owner.mouse.click(canvas.x + 550, canvas.y + 280);
   await checkHandles(owner, 420, 700);
 
-  // As one end moves the opposite anchor slides along the target outline.
+  // Read the actual handle locations for every reconnect.
   async function dragEnd(index, x, y) {
     const handle = await owner.locator(".mc-handle").nth(index).boundingBox();
     await drag(owner, handle.x + handle.width / 2 - canvas.x,
@@ -88,6 +88,26 @@ try {
   await action(owner, "Redo");
   await expect.poll(endpoints).toEqual([[ellipse, rect]]);
   await checkHandles(owner, 420, 700);
+  await dragEnd(1, 690, 244);
+  const tip = async () => owner.locator(".mc-handle").nth(1).evaluate(n =>
+    [parseFloat(n.style.left),parseFloat(n.style.top)].map(Math.round));
+  await expect.poll(tip).toEqual([700,244]);
+  // The selected position is 20% down the left edge. The second browser
+  // moves the target, then increases its height from 120 to 180.
+  await drag(editor, 780, 280, 840, 360);
+  await expect.poll(tip).toEqual([760,324]);
+  await drag(editor, 930, 420, 965, 480);
+  await expect.poll(tip).toEqual([760,336]);
+  await expect.poll(async () => {
+    const response = await http.request.get(endpoint, { headers });
+    const edge = (await response.json()).objects.find(o=>o.type==="connector");
+    return [typeof edge.fromAngle,typeof edge.toAngle];
+  }).toEqual(["number","number"]);
+  await owner.reload();
+  await connected(owner);
+  await owner.mouse.click(canvas.x+590,canvas.y+308);
+  await expect.poll(tip).toEqual([760,336]);
+  console.log("PASS off-center attachment, cross-browser move and non-uniform resize, reload");
   console.log("PASS connector snap, cross-browser move and resize, reload, detach, reconnect, undo and redo");
 } finally {
   await browser.close();

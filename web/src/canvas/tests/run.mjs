@@ -371,7 +371,45 @@ try {
     const free=(await board())[3]
     assert.equal(free.from,undefined)
     assert.equal(free.to,undefined)
+    // Pick an arbitrary point on this very flat ellipse and move 10 screen
+    // pixels along the normal. Projection must recover that point at any zoom.
+    const angle=-.77
+    const x=375+115*Math.cos(angle),y=331+31*Math.sin(angle)
+    const normal=Math.atan2(Math.sin(angle)/31,Math.cos(angle)/115)
+    await tool('connector')
+    await drag(x+10*Math.cos(normal),y+10*Math.sin(normal),712,291)
+    const ends=await page.locator('.mc-handle').evaluateAll(nodes=>
+      nodes.map(n=>[parseFloat(n.style.left),parseFloat(n.style.top)]))
+    assert.equal(ends.length,2)
+    assert.ok(Math.hypot(ends[0][0]-x,ends[0][1]-y)<2, 'Nearest point on the ellipse')
+    assert.deepEqual(ends[1].map(Math.round),[720,291], 'Respect the chosen position along the side')
   }
+  await page.reload()
+  await tool('sticky')
+  await drag(220,205,450,365)
+  await input.press('Enter')
+  await tool('text')
+  await drag(640,394,910,444)
+  await input.fill('hy')
+  await input.press('Enter')
+  const wideLabel=(await board())[1]
+  assert.equal(wideLabel.w,270)
+  await tool('connector')
+  await page.mouse.move(735,403)
+  assert.equal(await page.locator('.mc-snap').count(),0,'Unused wrap width is not a snap target')
+  await page.mouse.move(652,387)
+  const tight=await page.locator('.mc-snap').boundingBox()
+  assert.ok(tight.width<45 && tight.x===640)
+  await drag(459,331,652,387)
+  const tip=await page.locator('.mc-handle').nth(1).boundingBox()
+  assert.ok(Math.abs(tip.x+5-652)<1 && Math.abs(tip.y+5-394)<1)
+  const oldTip=await page.evaluate(async()=>{
+    const {line}=await import('/src/canvas/model.ts')
+    const list=window.board(), map=new Map(list.map(r=>[r.id,r]))
+    return line({...list[2],fromAngle:undefined,toAngle:undefined},map)[1]
+  })
+  assert.ok(oldTip.x<=wideLabel.x+40,'Legacy links also point to the visible text')
+  assert.equal((await board())[1].w,270,'Snapping leaves manual wrap widths unchanged')
   await page.reload()
   await page.locator('.mc-root').waitFor()
   await page.evaluate(()=>window.oldLabels())
